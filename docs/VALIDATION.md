@@ -1,0 +1,29 @@
+# Publication validation — 2026-12-04
+
+Checks performed on the publication workstation, not a new firmware/device boot:
+
+| Check | Result |
+| --- | --- |
+| Base revision available in public openwrt/openwrt | GitHub commit API confirmed 46e6335fbd3b825008a39758a45fa97a39814e3b. |
+| Archival patch on fresh base | git apply --check and git apply both passed on a new extraction of that commit; E80 DTS compared with prepared source. |
+| scripts/e80-image-test.py | Passed synthetic container, CRC, DTB/bank, malformed-input and CLI rejection checks. |
+| target/linux/econet/tests/e80-userspace.py | Passed 21 bubblewrap-isolated bank/unsupported-sysupgrade policy checks. |
+| target/linux/econet/tests/e80-buttons.py | Passed 124 sandbox handler cases; does not prove physical buttons/reset recovery. |
+| tests/check-native.py | Passed freshness/device/window classification and mocked healthy/storm/disabled/failure/guard/budget/state/replay cases. No real sysfs writes. |
+| tests/check-wol.py | Passed BusyBox ash packet generation for three MAC formats and rejection of three malformed inputs; no packet sent. |
+| tools/udpsend: go test -v . | Passed IPv4 validation, payload bounds and exact 102-byte localhost UDP reception. |
+| tools/udpsend cross build | Built successfully with CGO_ENABLED=0 GOOS=linux GOARCH=mips GOMIPS=softfloat. ELF inspected as 32-bit MSB MIPS, static. Not run on the router. No binary committed. |
+| Runtime JSON and shell source | JSON parsed; nine shell-source files passed syntax check. |
+| Privacy checks | Allowlisted source selection; no images/config dumps/keys/private history. Exact comparison with four private configuration credential values found no matches. Targeted searches found no workstation paths, local SSIDs or observed device MAC prefixes. |
+| Gitleaks | Directory scan found one generic-api-key hit, manually confirmed as C fixture code: q->napi.weight=8; q->napi.poll=en75_qdma_rx_napi_poll;. No actual credential identified. This false positive is not suppressed with a broad rule. |
+| Independent read-only review | Reviewed publication scope, source, safety and provenance. Corrected DTS license documentation and added this validation record; documented dangerous BusyBox ACL permission. Omitted QR dependency with incomplete installed notice provenance. |
+
+The public UDP/WoL input-validation edits are host-tested improvements over the
+captured runtime, not replacements deployed on the user's router.
+
+Not performed: full clean OpenWrt build, new router boot/flash, physical reset
+or recovery, stress/concurrency qualification, end-to-end LuCI browser trace
+verification, or comprehensive file-by-file upstream copyright audit.
+No claim of upstream acceptance, stable hardware support or safe firmware
+installation follows from the checks above. Automated secret scans are not an
+absolute guarantee; please report suspected sensitive material privately.

@@ -1,0 +1,16 @@
+# Never commit installation identity or build outputs.
+*.pem
+*.key
+*.trx
+*.bin
+*.apk
+*.tar*
+*.zst
+*.log
+.env*
+.config*
+__pycache__/
+*.pyc
+credentials.txt
+private/
+provision/

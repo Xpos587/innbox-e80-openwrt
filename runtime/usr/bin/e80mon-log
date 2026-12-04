@@ -1,0 +1,4 @@
+#!/bin/sh
+# Native logread rotates and reopens its own output; never restart the supervisor.
+# -S is KiB in installed ubox (despite its help saying bytes).
+exec /sbin/logread -f -F /overlay/log/syslog -S 1024

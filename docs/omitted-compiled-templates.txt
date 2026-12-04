@@ -1,0 +1,11 @@
+usr/share/ucode/luci/template/footer.ut
+usr/share/ucode/luci/template/error404.ut
+usr/share/ucode/luci/template/error500.ut
+usr/share/ucode/luci/template/sysauth.ut
+usr/share/ucode/luci/template/csrftoken.ut
+usr/share/ucode/luci/template/header.ut
+usr/share/ucode/luci/template/themes/bootstrap/footer.ut
+usr/share/ucode/luci/template/themes/bootstrap/sysauth.ut
+usr/share/ucode/luci/template/themes/bootstrap/header.ut
+usr/share/ucode/luci/template/admin_status/index.ut
+usr/share/ucode/luci/template/view.ut

@@ -1,0 +1,133 @@
+#!/bin/sh
+# E80: recover the MT7663 radio only after repeated fresh MCU-command failures.
+# Never reboot, restart global networking/wpad, or infer failure from WAN ping.
+
+scan() {
+	awk -v after="$1" -v now="$2" '
+	/mt7615e 0001:01:00\.0: Message [[:xdigit:]]+ \(seq [0-9]+\) timeout/ {
+		stamp=$0; sub(/^\[[ ]*/, "", stamp); sub(/\].*/, "", stamp)
+		if (stamp !~ /^[0-9]+\.[0-9]+$/) next
+		t=stamp+0
+		if (t>after && t>=now-120 && t<=now) n++
+	}
+	END { print n+0 }'
+}
+
+valid_target() {
+	[ "$(uci -q get wireless.radio1.disabled)" != 1 ] &&
+	[ "$(uci -q get wireless.radio1.path)" = '1fb83000.pcie/pci0001:00/0001:00:01.0/0001:01:00.0' ] &&
+	[ "$(readlink -f /sys/bus/pci/devices/0001:01:00.0/driver)" = /sys/bus/pci/drivers/mt7615e ] &&
+	[ -w /sys/bus/pci/drivers/mt7615e/unbind ] &&
+	[ -w /sys/bus/pci/drivers/mt7615e/bind ]
+}
+
+case "$1" in
+	--classify) scan "$2" "$3"; exit;;
+	--check)
+		up=$(cut -d. -f1 /proc/uptime)
+		printf 'uptime=%s recent_mcu_timeouts=' "$up"
+		dmesg | scan "$((up-120))" "$up"
+		valid_target && echo 'target=radio1/0001:01:00.0 valid; no recovery executed' && exit 0
+		echo 'target invalid/disabled; recovery inhibited'; exit 1;;
+esac
+
+DIR=/overlay/log
+STATE=/var/run/e80mon-state
+mkdir -p "$DIR"
+log() {
+	if [ -f "$DIR/watchdog.log" ] && [ "$(wc -c <"$DIR/watchdog.log")" -gt 262144 ]; then
+		mv -f "$DIR/watchdog.log" "$DIR/watchdog.log.1"
+	fi
+	printf '%s wd %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$DIR/watchdog.log"
+}
+save_state() {
+	printf '%s %s %s %s %s %s\n' "$boot" "$cursor" "$streak" "$total" "$attempts" "$last_action" >"$STATE.new" &&
+	mv -f "$STATE.new" "$STATE"
+}
+radio_state() (
+	# netifd status, not interface absence, confirms an asynchronous transition.
+	status=$(timeout -k 2 5 ubus call network.wireless status '{"device":"radio1"}') || exit 1
+	. /usr/share/libubox/jshn.sh
+	json_load "$status" && json_select radio1 || exit 1
+	json_get_var up up
+	json_get_var pending pending
+	[ "$up" = "$1" ] && [ "$pending" = 0 ]
+)
+recover() {
+	if ! valid_target; then log 'INHIBIT recovery: radio mapping, driver, or enabled state changed'; return; fi
+	# A timeout cannot cancel a kernel/netifd operation. Leave this guard in place
+	# on ANY uncertain result; no overlapping retries after supervisor respawn.
+	guard=/var/run/e80mon-recovery
+	if ! mkdir "$guard" 2>/dev/null; then log 'INHIBIT recovery: earlier recovery unresolved'; return; fi
+	printf '%s\n' snapshot >"$guard/phase" || return
+	[ ! -f "$DIR/wifi-fault.txt" ] || mv -f "$DIR/wifi-fault.txt" "$DIR/wifi-fault.txt.1"
+	timeout -k 2 10 sh -c 'date; uptime; cat /proc/meminfo; cat /proc/interrupts; ps w; dmesg | tail -200; logread -l 100' >"$DIR/wifi-fault.txt" 2>&1
+	log "ACTION targeted MT7663 recovery attempt=$attempts (no router reboot)"
+	sync
+	printf '%s\n' down >"$guard/phase" || return
+	if ! timeout -k 3 45 ubus call network.wireless down '{"device":"radio1"}' >>"$DIR/wifi-fault.txt" 2>&1; then
+		log 'INHIBIT further recovery: down timed out/failed, server operation may still be active'; return
+	fi
+	for wait in 1 2 3 4 5 6 7 8 9 10; do
+		radio_state 0 && break
+		sleep 2
+	done
+	if ! radio_state 0 || [ -n "$(ls /sys/bus/pci/devices/0001:01:00.0/net 2>/dev/null)" ]; then
+		log 'INHIBIT further recovery: completed radio teardown not confirmed'; return
+	fi
+	printf '%s\n' detach >"$guard/phase" || return
+	if ! timeout -k 3 45 sh -c 'printf "%s" 0001:01:00.0 > /sys/bus/pci/drivers/mt7615e/unbind' >>"$DIR/wifi-fault.txt" 2>&1 ||
+	   [ -L /sys/bus/pci/devices/0001:01:00.0/driver ]; then
+		log 'INHIBIT further recovery: driver detach incomplete/uncertain'; return
+	fi
+	printf '%s\n' attach >"$guard/phase" || return
+	if ! timeout -k 3 45 sh -c 'printf "%s" 0001:01:00.0 > /sys/bus/pci/drivers/mt7615e/bind' >>"$DIR/wifi-fault.txt" 2>&1 || ! valid_target; then
+		log 'INHIBIT further recovery: driver attach incomplete/uncertain'; return
+	fi
+	printf '%s\n' up >"$guard/phase" || return
+	if ! timeout -k 3 30 ubus call network.wireless up '{"device":"radio1"}' >>"$DIR/wifi-fault.txt" 2>&1; then
+		log 'radio setup request failed; recovery remains guarded'; return
+	fi
+	for wait in 1 2 3 4 5 6 7 8 9 10; do
+		radio_state 1 && break
+		sleep 2
+	done
+	if ! radio_state 1; then log 'radio setup incomplete; recovery remains guarded'; return; fi
+	rm -f "$guard/phase" && rmdir "$guard"
+	log 'radio setup completed; awaiting fresh traffic/MCU telemetry, not claiming permanent fix'
+}
+
+boot=$(cat /proc/sys/kernel/random/boot_id)
+cursor=$(cut -d. -f1 /proc/uptime)
+started=$cursor
+streak=0; total=0; attempts=0; last_action=0
+if [ -f "$STATE" ]; then
+	read -r old_boot old_cursor old_streak old_total old_attempts old_action <"$STATE"
+	if [ "$old_boot" = "$boot" ]; then
+		for value in "$old_attempts" "$old_action"; do
+			case "$value" in *[!0-9]*|'') log 'invalid recovery state; refusing automatic actions'; exit 1;; esac
+		done
+		[ "$old_attempts" -le 3 ] && [ "$old_action" -le "$cursor" ] || exit 1
+		attempts=$old_attempts; last_action=$old_action
+	fi
+fi
+# Do not carry old failure streaks over a restart, only cooldown and budget.
+save_state || { log 'cannot commit state; refusing automatic actions'; exit 1; }
+log "watchdog v2 started pid=$$ cursor=$cursor attempts=$attempts"
+while :; do
+	sleep 30
+	up=$(cut -d. -f1 /proc/uptime)
+	new=$(dmesg | scan "$cursor" "$up")
+	cursor=$up
+	if [ "$new" -gt 0 ]; then streak=$((streak+1)); total=$((total+new)); else streak=0; total=0; fi
+	log "fresh_mcu=$new streak=$streak total=$total mem_avail_kb=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
+	# ponytail: three attempts/boot, one/hour; require manual intervention if exhausted.
+	if [ "$up" -ge 300 ] && [ "$((up-started))" -ge 60 ] && [ "$streak" -ge 2 ] && [ "$total" -ge 3 ] &&
+	   [ "$attempts" -lt 3 ] && { [ "$attempts" -eq 0 ] || [ "$((up-last_action))" -ge 3600 ]; }; then
+		attempts=$((attempts+1)); last_action=$up; streak=0; total=0
+		save_state || { log 'cannot commit recovery budget; action inhibited'; exit 1; }
+		recover
+		cursor=$(cut -d. -f1 /proc/uptime)
+	fi
+	save_state || { log 'cannot commit state; action inhibited'; exit 1; }
+done

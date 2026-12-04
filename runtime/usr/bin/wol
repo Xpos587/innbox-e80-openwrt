@@ -1,0 +1,30 @@
+#!/bin/sh
+# wol - send a Wake-on-LAN magic packet.
+# usage: wol [--print] <mac|name>
+#   names: /etc/wol.conf entries "<name> <mac> [ip]"
+#   transport: /usr/bin/udpsend (busybox nc here is TCP-only).
+CONF=/etc/wol.conf
+PRINT=0
+[ "$1" = "--print" ] && { PRINT=1; shift; }
+key="$1"
+[ -n "$key" ] || { echo "usage: wol [--print] <mac|name>" >&2; exit 2; }
+mac="$key"; hip=""
+if [ -r "$CONF" ]; then
+  set -- $(awk -v k="$key" '$1==k {print $2, $3; exit}' "$CONF")
+  [ -n "$1" ] && { mac="$1"; hip="$2"; }
+fi
+m=$(printf '%s' "$mac" | tr 'A-Z' 'a-z')
+printf '%s\n' "$m" | grep -Eq '^([0-9a-f]{12}|([0-9a-f]{2}:){5}[0-9a-f]{2}|([0-9a-f]{2}-){5}[0-9a-f]{2})$' || {
+  echo "wol: bad mac/name" >&2; exit 2;
+}
+m=$(printf '%s' "$m" | tr -d ':-')
+hex=$(printf '%s' "$m" | sed 's/../\\x&/g')
+pkt() { printf '\xff\xff\xff\xff\xff\xff'; i=0; while [ $i -lt 16 ]; do printf "$hex"; i=$((i+1)); done; }
+if [ "$PRINT" = 1 ]; then pkt; exit 0; fi
+port=${WOL_PORT:-9}
+bcast=$(uci -q get network.lan.ipaddr | awk -F. 'NF==4 {print $1"."$2"."$3".255"}')
+for dst in ${hip} ${bcast} 255.255.255.255; do
+  [ -n "$dst" ] || continue
+  pkt | /usr/bin/udpsend "$dst" "$port" || { echo "wol: send to $dst failed" >&2; exit 1; }
+done
+echo "wol: magic packet sent for $m"

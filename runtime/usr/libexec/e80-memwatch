@@ -1,0 +1,47 @@
+#!/bin/sh
+# Bounded RAM-only evidence; never changes networking or reclaims memory.
+set -eu
+P=${MEMWATCH_PROC_ROOT:-/proc}
+D=${MEMWATCH_STATE_DIR:-/var/run/e80-memory}
+sample() {
+ read -r up rest < "$P/uptime"
+ free=0; available=0; slab=0; unreclaim=0; oom=0; stalls=0
+ while read -r key value rest; do
+  case "$key" in MemFree:) free=$value;; MemAvailable:) available=$value;; Slab:) slab=$value;; SUnreclaim:) unreclaim=$value;; esac
+ done < "$P/meminfo"
+ while read -r key value rest; do
+  case "$key" in oom_kill) oom=$value;; allocstall_normal|allocstall_movable) stalls=$((stalls+value));; esac
+ done < "$P/vmstat"
+ printf 'uptime=%s free_kib=%s available_kib=%s slab_kib=%s unreclaim_kib=%s oom_kill=%s allocstalls=%s\n' "$up" "$free" "$available" "$slab" "$unreclaim" "$oom" "$stalls"
+}
+[ "${1:-}" != --once ] || { sample; exit; }
+mkdir -p "$D"
+echo -500 > /proc/$$/oom_score_adj
+rotate() { [ ! -f "$1" ] || [ "$(wc -c < "$1")" -lt 32768 ] || mv -f "$1" "$1.old"; }
+if [ "${1:-}" = --kernel ]; then
+ /sbin/logread -f |
+ while IFS= read -r line; do
+  case "$line" in *oom-kill*|*'Out of memory'*|*'out of memory'*|*'Killed process'*|*'invoked oom-killer'*|*'page allocation failure'*) ;; *) continue;; esac
+  rotate "$D/oom.log"
+  printf '%s\n' "$line" >> "$D/oom.log"
+ done
+ exit
+fi
+last_oom=; low=0; n=0
+while :; do
+ sample > "$D/state.new"
+ mv -f "$D/state.new" "$D/state"
+ if [ "$oom" != "$last_oom" ] || [ "$n" -eq 0 ] || { [ "$available" -lt 8192 ] && [ "$low" -eq 0 ]; }; then
+  rotate "$D/history.log"
+  date -u '+%Y-%m-%dT%H:%M:%SZ' >> "$D/history.log"
+  cat "$D/state" >> "$D/history.log"
+  if [ -n "$last_oom" ] && [ "$oom" -gt "$last_oom" ]; then
+   logger -t e80-memwatch -p daemon.err "OOM counter $last_oom -> $oom; evidence in $D"
+   dmesg | tail -n 100 > "$D/oom-dmesg.txt"
+  fi
+ fi
+ last_oom=$oom
+ low=0; [ "$available" -ge 8192 ] || low=1
+ n=$(((n+1)%12))
+ sleep 5
+done

@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "${ACTION:-}" = ifup ] && [ "${INTERFACE:-}" = wan ] || exit 0
+# Fail closed to stock queues if the configured LAN peer or WAN cannot be checked.
+/usr/bin/setsid /usr/libexec/e80-aqm start </dev/null >/var/run/e80-aqm-start.log 2>&1 &

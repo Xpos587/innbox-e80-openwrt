@@ -1,0 +1,27 @@
+{
+ "luci-mobile-extra": {
+  "description": "Allow LuCI Mobile diagnostics to run read-only commands via file.exec",
+  "write": {
+   "file": {
+    "/bin/ping": [
+     "exec"
+    ],
+    "/bin/traceroute": [
+     "exec"
+    ],
+    "/bin/traceroute6": [
+     "exec"
+    ],
+    "/bin/busybox": [
+     "exec"
+    ],
+    "/usr/bin/traceroute": [
+     "exec"
+    ],
+    "/usr/libexec/nlbwmon-action": [
+     "exec"
+    ]
+   }
+  }
+ }
+}

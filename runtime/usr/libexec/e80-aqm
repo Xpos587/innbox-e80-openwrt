@@ -1,0 +1,118 @@
+#!/bin/sh
+# Preserve mq/AQM; shrink fixed flow tables. No driver or network restart.
+set -eu
+TC=/usr/libexec/e80-tc
+SELF=/usr/libexec/e80-aqm
+PEER=${E80_AQM_PEER:-192.168.0.35}
+verify() {
+ awk '
+ BEGIN {for(i=1;i<=256;i++) expected[sprintf("e810:%x",i)]=1}
+ /^qdisc mq / {roots++; if($3!="e810:" || $4!="root") bad=1; next}
+ /^qdisc fq_codel / {
+  leaves++; p=""; for(i=1;i<=NF;i++) if($i=="parent") p=$(i+1)
+  if(!(p in expected) || seen[p]++) bad=1
+  if($0 !~ / limit 10240p flows 256 quantum 1518 target 5ms interval 100ms memory_limit 4Mb ecn drop_batch 64 / && $0 !~ / limit 10240p flows 256 quantum 1518 target 5ms interval 100ms memory_limit 4Mb ecn drop_batch 64$/) bad=1
+  next
+ }
+ /^qdisc / {bad=1}
+ END {exit !(roots==1 && leaves==256 && !bad)}' "$1"
+}
+rollback() {
+ printf 'fq_codel\n' > /proc/sys/net/core/default_qdisc
+ if "$TC" qdisc show dev eth0 | grep -q '^qdisc mq e810: root'; then
+  "$TC" qdisc del dev eth0 root
+ fi
+ "$TC" qdisc show dev eth0 > "$R/rollback-qdiscs.txt"
+ grep -q '^qdisc mq 0: root' "$R/rollback-qdiscs.txt"
+ [ "$(grep -c '^qdisc fq_codel .*flows 1024 ' "$R/rollback-qdiscs.txt")" -eq 256 ]
+ /usr/libexec/e80-memwatch --once > "$R/rollback-memory.txt"
+ echo RESTORED_STOCK > "$R/rollback-result"
+}
+watch() {
+ trap '' HUP
+ echo -1000 > /proc/$$/oom_score_adj
+ echo $$ > "$R/guard.pid"
+ echo READY > "$R/guard.ready"
+ i=0
+ while [ "$i" -lt 180 ]; do
+  [ ! -f "$R/committed" ] || exit 0
+  if [ -f "$R/abort" ] || [ -f "$R/force-rollback" ]; then break; fi
+  i=$((i+1)); sleep 1
+ done
+ : > "$R/abort"
+ rollback
+}
+apply() {
+ trap '' HUP
+ echo -900 > /proc/$$/oom_score_adj
+ echo $$ > "$R/apply.pid"
+ trap ': > "$R/abort"; rollback' EXIT
+ kill -0 "$(cat "$R/guard.pid")"
+ [ -f "$R/guard.ready" ]
+ [ "$(cat /proc/sys/net/core/default_qdisc)" = fq_codel ]
+ [ "$(sha256sum "$TC" | cut -d ' ' -f 1)" = 981e6539567a89838fcdc5e7e0e476c4be79104efb1d4bfc96c10fb14ec38434 ]
+ "$TC" qdisc show dev eth0 > "$R/before-qdiscs.txt"
+ grep -q '^qdisc mq 0: root' "$R/before-qdiscs.txt"
+ [ "$(grep -c '^qdisc fq_codel .*flows 1024 ' "$R/before-qdiscs.txt")" -eq 256 ]
+ baseline=$(awk '$1=="oom_kill" {print $2}' /proc/vmstat)
+ GW=$(ip -4 route show default dev pppoe-wan | awk '$1=="default" && $2=="via" {print $3;exit}')
+ [ -n "$GW" ]
+ minimum_available=4096
+ health
+ [ "$(awk '$1=="MemFree:" {print $2}' /proc/meminfo)" -ge 24576 ]
+ /usr/libexec/e80-memwatch --once > "$R/before-memory.txt"
+ printf 'pfifo\n' > /proc/sys/net/core/default_qdisc
+ "$TC" qdisc replace dev eth0 root handle e810: mq
+ printf 'fq_codel\n' > /proc/sys/net/core/default_qdisc
+ minimum_available=8192
+ i=1
+ while [ "$i" -le 256 ]; do
+  health
+  minor=$(printf '%x' "$i")
+  "$TC" qdisc replace dev eth0 parent "e810:$minor" fq_codel flows 256
+  printf '%s\n' "$i" > "$R/progress"
+  i=$((i+1))
+ done
+ health
+ "$TC" qdisc show dev eth0 > "$R/after-qdiscs.txt"
+ verify "$R/after-qdiscs.txt"
+ /usr/libexec/e80-memwatch --once > "$R/after-memory.txt"
+ echo APPLIED > "$R/apply-result"
+ trap - EXIT
+}
+health() {
+ [ ! -f "$R/abort" ]
+ [ "$(cat /sys/class/net/eth0/carrier)" = 1 ]
+ [ "$(awk '$1=="oom_kill" {print $2}' /proc/vmstat)" = "$baseline" ]
+ [ "$(awk '$1=="MemAvailable:" {print $2}' /proc/meminfo)" -ge "$minimum_available" ]
+ [ -n "$PEER" ]
+ ping -c 1 -W 1 "$PEER" >/dev/null
+ ping -c 1 -W 1 "$GW" >/dev/null
+}
+case "${1:-}" in
+ verify) verify "${2:?qdisc file required}";;
+ rollback|watch|apply)
+  R=${2:?runtime directory required}
+  case "$R" in /var/run/e80-aqm.*) ;; *) exit 2;; esac
+  "${1}";;
+ start)
+  "$TC" qdisc show dev eth0 > /var/run/e80-aqm-check
+  if verify /var/run/e80-aqm-check &&
+   [ "$(cat /proc/sys/net/core/default_qdisc)" = fq_codel ]; then
+   echo ALREADY_APPLIED; exit 0
+  fi
+  # ponytail: one setup at a time; inspect a stale lock rather than retrying blindly.
+  mkdir /var/run/e80-aqm.lock || exit 1
+  trap 'rmdir /var/run/e80-aqm.lock' EXIT
+  R=$(mktemp -d /var/run/e80-aqm.XXXXXX)
+  printf '%s\n' "$R" > /var/run/e80-aqm.current
+  /usr/bin/setsid "$SELF" watch "$R" </dev/null > "$R/guard.log" 2>&1 &
+  for attempt in 1 2 3; do [ ! -f "$R/guard.ready" ] || break; sleep 1; done
+  [ -f "$R/guard.ready" ]
+  "$SELF" apply "$R" > "$R/apply.log" 2>&1
+  : > "$R/committed"
+  cat "$R/before-memory.txt" "$R/after-memory.txt"
+  echo APPLIED_AND_LOCALLY_VALIDATED
+  ;;
+ *) echo 'Usage: e80-aqm start | rollback R | watch R | apply R' >&2; exit 2;;
+esac

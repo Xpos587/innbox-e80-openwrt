@@ -1,0 +1,7 @@
+#!/bin/sh /etc/rc.common
+# Keep boot/probe dmesg off the 8-minute ring. fport-12 spam fills the ring
+# within ~8 min after boot, so probe evidence vanishes. Snapshot early.
+START=99
+
+boot() { dmesg > /root/dmesg-boot.log; }
+start() { dmesg > /root/dmesg-boot.log; }
