@@ -15,8 +15,11 @@ OpenWrt, LuCI, Linux or their dependencies.
   in [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt). They are captured as
   installed text, sometimes minified. Their upstream source project is
   https://github.com/openwrt/luci . Copying them here does not claim authorship.
-- New documentation is GPL-2.0-only. No proprietary firmware, calibration dumps,
-  generated images, or private credentials are licensed or published here.
+- New documentation is GPL-2.0-only. Photographs and screenshots have separate
+  permissions and attribution described in [docs/MEDIA.md](docs/MEDIA.md).
+  The new SVG data figure follows the documentation license. No proprietary
+  firmware, calibration dumps, generated images, or private credentials are
+  licensed or published here.
 
 Base source: https://github.com/openwrt/openwrt at
 46e6335fbd3b825008a39758a45fa97a39814e3b.

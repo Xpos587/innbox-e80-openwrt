@@ -1,0 +1,8 @@
+timestamp_utc=2026-12-04T14:04:13Z
+uptime_seconds=450257
+load=0.01 0.11 0.09
+mem_total_kib=118588
+mem_available_kib=11960
+overlay_total_kib=25000
+overlay_used_kib=7640
+overlay_available_kib=16040
