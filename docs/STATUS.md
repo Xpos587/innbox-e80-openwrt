@@ -37,6 +37,10 @@ provenance context, not a claim that every runtime byte derives from it.
 
 The captured luci-mobile-extra ACL grants /bin/busybox execution: this can run a shell or mutate the system, despite its old read-only description. Do not deploy it as a restricted diagnostic role.
 
+On 5 December 2026, a normal remote router reboot restored MT7663 service after targeted driver rebind and an isolated PCI reset had failed. The first retained MCU timeout preceded watchdog intervention. The initiating fault is still unknown; a patch-semaphore timeout during later firmware reload is not proof of the original cause.
+
+The watchdog now captures two cached queue/PM/IRQ samples one second apart before its existing recovery actions. These bounded reads do not send MCU commands or touch register/reset knobs. Host regression checks and native passive-read checks passed; this telemetry change does not claim to cure the driver/firmware fault.
+
 Public source reconstruction has not been used to build/boot a new image.
 Existing private images are deliberately not published. Safe installation and
 upgrade instructions remain open work, not an invitation to bypass guards.

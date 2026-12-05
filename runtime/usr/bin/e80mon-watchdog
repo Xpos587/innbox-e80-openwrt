@@ -62,6 +62,18 @@ recover() {
 	printf '%s\n' snapshot >"$guard/phase" || return
 	[ ! -f "$DIR/wifi-fault.txt" ] || mv -f "$DIR/wifi-fault.txt" "$DIR/wifi-fault.txt.1"
 	timeout -k 2 10 sh -c 'date; uptime; cat /proc/meminfo; cat /proc/interrupts; ps w; dmesg | tail -200; logread -l 100' >"$DIR/wifi-fault.txt" 2>&1
+	# Cached software counters only: no MCU commands, MMIO index writes or reset knobs.
+	timeout -k 2 5 sh -c '
+		for sample in 1 2; do
+			printf "\n=== passive sample %s uptime ===\n" "$sample"
+			cat /proc/uptime /proc/interrupts
+			for f in runtime-pm runtime_pm_stats xmit-queues rx-queues; do
+				printf "\n=== passive mt7663 %s ===\n" "$f"
+				cat "/sys/kernel/debug/ieee80211/phy1/mt76/$f" 2>/dev/null
+			done
+			[ "$sample" = 2 ] || sleep 1
+		done
+	' >>"$DIR/wifi-fault.txt" 2>&1
 	log "ACTION targeted MT7663 recovery attempt=$attempts (no router reboot)"
 	sync
 	printf '%s\n' down >"$guard/phase" || return

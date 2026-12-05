@@ -23,13 +23,16 @@ assert classify(event(1000), after=0, now=1201) == 0
 with tempfile.TemporaryDirectory(prefix='e80-native-check-') as temporary:
     for scenario in ('healthy','storm','disabled','down_failed','pending','bad_status','net_present','detach_timeout','attach_timeout','guarded','cooldown','exhausted','expired_streak','state_failed'):
         base = Path(temporary)/scenario
-        for d in ('overlay/log','var/run','proc/sys/kernel/random','sys/bus/pci/drivers/mt7615e','sys/bus/pci/devices/0001:01:00.0/net','usr/share/libubox','bin'):
+        for d in ('overlay/log','var/run','proc/sys/kernel/random','sys/bus/pci/drivers/mt7615e','sys/bus/pci/devices/0001:01:00.0/net','sys/kernel/debug/ieee80211/phy1/mt76','usr/share/libubox','bin'):
             (base/d).mkdir(parents=True, exist_ok=True)
         proc = base/'proc'
         (proc/'uptime').write_text('1000.00 0\n')
         (proc/'sys/kernel/random/boot_id').write_text('boot1\n')
         (proc/'meminfo').write_text('MemAvailable: 32000 kB\n')
         (proc/'interrupts').write_text('')
+        passive = base/'sys/kernel/debug/ieee80211/phy1/mt76'
+        for name in ('runtime-pm','runtime_pm_stats','xmit-queues','rx-queues'):
+            (passive/name).write_text('passive-fixture-'+name+'\n')
         lines = '' if scenario=='healthy' else event(1010)+event(1020)+event(1040)+event(1050)
         if scenario=='expired_streak': lines=event(1040)
         (base/'mcu').write_text(lines)
@@ -80,7 +83,7 @@ if args[:2]==['sh','-c'] and '/sys/bus/pci/' in args[2]:
 sys.exit(subprocess.call(args))
 '''); p.chmod(0o700)
         code=SOURCE.replace('while :; do','for _tick in 1 2 3; do')
-        for prefix in ('/overlay/log','/var/run','/proc/','/sys/bus/pci','/usr/share/libubox'):
+        for prefix in ('/overlay/log','/var/run','/proc/','/sys/bus/pci','/sys/kernel/debug','/usr/share/libubox'):
             code=code.replace(prefix,str(base)+prefix)
         script=base/'watchdog'; script.write_text(code)
         env=dict(os.environ,PATH=str(base/'bin')+':'+os.environ['PATH'],TEST_ROOT=str(base),SCENARIO=scenario)
@@ -90,6 +93,11 @@ sys.exit(subprocess.call(args))
         if scenario=='storm':
             assert actions.count('network.wireless down')==actions.count('network.wireless up')==1,actions
             assert not (base/'var/run/e80mon-recovery').exists()
+            snapshot = (base/'overlay/log/wifi-fault.txt').read_text()
+            for name in ('runtime-pm','runtime_pm_stats','xmit-queues','rx-queues'):
+                assert snapshot.count('=== passive mt7663 '+name+' ===') == 2
+                assert 'passive-fixture-'+name in snapshot
+                assert (passive/name).read_text()=='passive-fixture-'+name+'\n'
         elif scenario in ('down_failed','pending','bad_status','net_present','detach_timeout','attach_timeout'):
             assert actions.count('network.wireless down')==1 and 'network.wireless up' not in actions,(scenario,actions)
             assert (base/'var/run/e80mon-recovery').exists()

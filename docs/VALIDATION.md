@@ -16,6 +16,7 @@ Checks performed on the publication workstation, not a new firmware/device boot:
 | Runtime JSON and shell source | JSON parsed; nine shell-source files passed syntax check. |
 | Privacy checks | Allowlisted source selection; no images/config dumps/keys/private history. Exact comparison with four private configuration credential values found no matches. Targeted searches found no workstation paths, local SSIDs or observed device MAC prefixes. |
 | Gitleaks | Directory scan found one generic-api-key hit, manually confirmed as C fixture code: q->napi.weight=8; q->napi.poll=en75_qdma_rx_napi_poll;. The full-history scan also finds the same fixture quoted in this report; both occurrences were reviewed. No actual credential identified. This false positive is not suppressed with a broad rule. |
+| Passive fault capture update, 5 December | Regression rejects missing/single queue samples on the prior code; all 14 native-watchdog scenarios pass with two samples and unchanged fixture counters. Source-reviewed cached getters only. Live install matched its SHA256; monitoring-service-only restart kept boot/config unchanged, TV authorized and WAN reachable. This adds evidence, not a root-cause fix. |
 | Independent read-only review | Reviewed publication scope, source, safety and provenance. Corrected DTS license documentation and added this validation record; documented dangerous BusyBox ACL permission. Omitted QR dependency with incomplete installed notice provenance. |
 
 The public UDP/WoL input-validation edits are host-tested improvements over the
