@@ -13,6 +13,10 @@ available for other owners to inspect and build on.
 
 > Experimental source archive. No firmware download or supported E80 sysupgrade
 > path. Do not copy the runtime tree wholesale onto a router.
+> **5 December safety update:** after a further reported outage of both Wi-Fi
+> bands, the deployed `e80mon` service, including capture and automatic recovery,
+> was stopped and disabled. Fixture tests did not establish runtime safety.
+> Do not enable these experimental helpers on a working network based on this archive.
 
 ## LuCI on the router
 

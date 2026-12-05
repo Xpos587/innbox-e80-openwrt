@@ -20,6 +20,8 @@ Checks performed on the publication workstation, not a new firmware/device boot:
 | First-timeout flight recorder, 5 December | Host real-process fixtures passed prehistory/first trigger, post, immutable evidence, byte caps, coalescing, concurrent acknowledgement, crash/respawn, incomplete retention, pinned ENOSPC recovery and injected directory-fsync failures. The final MIPS binary passed isolated native FIFO checks; 14 watchdog integration scenarios passed. Separate procd capture respawn preserved its RAM ring without restarting Wi-Fi. Source, bounds and corrected durability/restart logic received read-only review. Native fixture is not a live-radio fault or power-loss test. See the [capture contract](../tools/e80-capture/). |
 | Independent read-only review | Reviewed publication scope, source, safety and provenance. Corrected DTS license documentation and added this validation record; documented dangerous BusyBox ACL permission. Omitted QR dependency with incomplete installed notice provenance. |
 
+**Subsequent safety correction, 5 December:** the owner reported a later outage of both Wi-Fi bands and physically restarted the router. The deployed `e80mon` service was then stopped and disabled, including capture and recovery. The saved incident bundle survived; the initiating fault and the mechanism affecting the second radio remain unresolved. The successful fixture checks and earlier connectivity snapshots above do not establish that the monitoring changes are safe under a real failure.
+
 The public UDP/WoL input-validation edits are host-tested improvements over the
 captured runtime, not replacements deployed on the user's router.
 

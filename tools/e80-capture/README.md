@@ -1,5 +1,12 @@
 # Passive E80 flight recorder
 
+> **Deployment suspended, 5 December 2026.** A subsequent outage of both Wi-Fi
+> bands required the owner to physically restart the router. The whole deployed
+> `e80mon` service was stopped and disabled as a precaution. The incident bundle
+> survived, but neither the sampler nor automatic recovery is cleared of
+> involvement. Host/native fixture success below is not operational-safety proof.
+> Do not re-enable this collector or recovery script on that basis.
+
 Small Linux/libc daemon for the MT7663 at PCI `0001:01:00.0`. It reads cached
 software queue/PM counters, uptime, interrupts and a bounded memory summary.
 It does not issue MCU commands, access MMIO selectors, scan, reset a device,
