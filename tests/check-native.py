@@ -23,7 +23,7 @@ assert classify(event(1000), after=0, now=1201) == 0
 with tempfile.TemporaryDirectory(prefix='e80-native-check-') as temporary:
     for scenario in ('healthy','storm','disabled','down_failed','pending','bad_status','net_present','detach_timeout','attach_timeout','guarded','cooldown','exhausted','expired_streak','state_failed'):
         base = Path(temporary)/scenario
-        for d in ('overlay/log','var/run','proc/sys/kernel/random','sys/bus/pci/drivers/mt7615e','sys/bus/pci/devices/0001:01:00.0/net','sys/kernel/debug/ieee80211/phy1/mt76','usr/share/libubox','bin'):
+        for d in ('overlay/log','var/run','proc/sys/kernel/random','sys/bus/pci/drivers/mt7615e','sys/bus/pci/devices/0001:01:00.0/net','sys/kernel/debug/ieee80211/phy1/mt76','usr/share/libubox','usr/sbin','bin'):
             (base/d).mkdir(parents=True, exist_ok=True)
         proc = base/'proc'
         (proc/'uptime').write_text('1000.00 0\n')
@@ -57,11 +57,15 @@ json_get_var() { case "$2" in up) [ "$mode" = up ] && v=1 || v=0;; pending) [ "$
  case "$SCENARIO" in pending) echo pending;; bad_status) echo bad;; *) cat "$TEST_ROOT/radio-status";; esac; exit 0
 fi
 echo "$*" >> "$TEST_ROOT/actions"
+[ -s "$TEST_ROOT/capture-actions" ] || exit 91
 [ "$SCENARIO" != down_failed ] || exit 124
 echo "$3" > "$TEST_ROOT/radio-status"''',
         }
         for name, body in mocks.items():
             p=base/'bin'/name; p.write_text('#!/bin/sh\n'+body+'\n'); p.chmod(0o700)
+        helper=base/'usr/sbin/e80-capture'
+        helper.write_text('#!/bin/sh\necho capture >> "$TEST_ROOT/capture-actions"\necho /overlay/log/e80-capture/event-fixture\n')
+        helper.chmod(0o700)
         # Emulate kernel detach/attach; NEVER execute a real sysfs write.
         p=base/'bin/timeout'
         p.write_text('''#!/usr/bin/python3
@@ -83,7 +87,7 @@ if args[:2]==['sh','-c'] and '/sys/bus/pci/' in args[2]:
 sys.exit(subprocess.call(args))
 '''); p.chmod(0o700)
         code=SOURCE.replace('while :; do','for _tick in 1 2 3; do')
-        for prefix in ('/overlay/log','/var/run','/proc/','/sys/bus/pci','/sys/kernel/debug','/usr/share/libubox'):
+        for prefix in ('/overlay/log','/var/run','/proc/','/sys/bus/pci','/sys/kernel/debug','/usr/share/libubox','/usr/sbin/e80-capture'):
             code=code.replace(prefix,str(base)+prefix)
         script=base/'watchdog'; script.write_text(code)
         env=dict(os.environ,PATH=str(base/'bin')+':'+os.environ['PATH'],TEST_ROOT=str(base),SCENARIO=scenario)
@@ -102,6 +106,10 @@ sys.exit(subprocess.call(args))
             assert actions.count('network.wireless down')==1 and 'network.wireless up' not in actions,(scenario,actions)
             assert (base/'var/run/e80mon-recovery').exists()
         else: assert not actions,(scenario,actions)
+        if scenario not in ('healthy','state_failed'):
+            assert (base/'capture-actions').exists(), (scenario,'first-error capture suppressed by recovery policy')
+        else:
+            assert not (base/'capture-actions').exists()
         if scenario not in ('storm','attach_timeout'): assert not (driver/'bind').read_text(),scenario
         if actions:
             assert '"device":"radio1"' in actions and 'radio0' not in actions

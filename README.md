@@ -47,6 +47,7 @@ pieces meet and which experiments remain unresolved.
 | --- | --- |
 | Board DTS, calibration cells, NAND/BMT, Ethernet and mt76 | [Archival OpenWrt patch](patches/0001-e80-research.patch) |
 | LuCI views, styles, RPC/ACL/menu code, memory and recovery helpers | [Runtime source snapshot](runtime/) |
+| First-timeout flight recorder, bounded prehistory and host/native checks | [Passive capture source and contract](tools/e80-capture/) |
 | Wake-on-LAN UDP sender and its host test | [udpsend source](tools/udpsend/) |
 | Host checks, reconstruction steps and component status | [Build notes](docs/BUILD.md), [validation](docs/VALIDATION.md), [status](docs/STATUS.md) |
 

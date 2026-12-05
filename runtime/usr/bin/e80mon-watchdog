@@ -44,6 +44,14 @@ save_state() {
 	printf '%s %s %s %s %s %s\n' "$boot" "$cursor" "$streak" "$total" "$attempts" "$last_action" >"$STATE.new" &&
 	mv -f "$STATE.new" "$STATE"
 }
+capture_ack() {
+	# Capture is independent of recovery eligibility, cooldown and retry budget.
+	if captured=$(timeout -k 1 2 /usr/sbin/e80-capture --freeze 2>&1); then
+		log "CAPTURE durable first-fault evidence: $captured"
+	else
+		log "CAPTURE FAILED before recovery: $captured (collector independently records failures)"
+	fi
+}
 radio_state() (
 	# netifd status, not interface absence, confirms an asynchronous transition.
 	status=$(timeout -k 2 5 ubus call network.wireless status '{"device":"radio1"}') || exit 1
@@ -131,7 +139,7 @@ while :; do
 	up=$(cut -d. -f1 /proc/uptime)
 	new=$(dmesg | scan "$cursor" "$up")
 	cursor=$up
-	if [ "$new" -gt 0 ]; then streak=$((streak+1)); total=$((total+new)); else streak=0; total=0; fi
+	if [ "$new" -gt 0 ]; then capture_ack; streak=$((streak+1)); total=$((total+new)); else streak=0; total=0; fi
 	log "fresh_mcu=$new streak=$streak total=$total mem_avail_kb=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 	# ponytail: three attempts/boot, one/hour; require manual intervention if exhausted.
 	if [ "$up" -ge 300 ] && [ "$((up-started))" -ge 60 ] && [ "$streak" -ge 2 ] && [ "$total" -ge 3 ] &&
