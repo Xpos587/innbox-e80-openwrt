@@ -1,0 +1,100 @@
+Subject: [EXPERIMENTAL] mt76: recheck pending MT7663 IRQs on E80 MCU waits
+
+Against openwrt/mt76 0936617dc529ff9da0385221d3fa6de732231177.
+Schedule the existing bottom half once on a slow first response. Do not
+resubmit a command or extend its deadline. Use a single jiffies snapshot
+for the deadline check and subtraction to avoid unsigned underflow.
+This tests a missed-interrupt hypothesis; it cannot reset dead firmware.
+
+--- a/mcu.c
++++ b/mcu.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2019 Lorenzo Bianconi <lorenzo.bianconi83@gmail.com>
+  */
+ 
++#include <linux/of.h>
+ #include "mt76.h"
+ 
+ struct sk_buff *
+@@ -32,20 +33,56 @@
+ struct sk_buff *mt76_mcu_get_response(struct mt76_dev *dev,
+ 				      unsigned long expires)
+ {
+-	unsigned long timeout;
++	unsigned long now = jiffies;
+ 
+-	if (!time_is_after_jiffies(expires))
++	if (!time_after(expires, now))
+ 		return NULL;
+ 
+-	timeout = expires - jiffies;
+ 	wait_event_timeout(dev->mcu.wait,
+ 			   (!skb_queue_empty(&dev->mcu.res_q) ||
+ 			    test_bit(MT76_MCU_RESET, &dev->phy.state)),
+-			   timeout);
++			   expires - now);
+ 	return skb_dequeue(&dev->mcu.res_q);
+ }
+ EXPORT_SYMBOL_GPL(mt76_mcu_get_response);
+ 
++/* Only the E80 PCIe MT7663 uses this recovery path. Never synthesize a
++ * reset or resend a command: the firmware may already have executed it.
++ */
++static bool mt76_e80_can_recheck(struct mt76_dev *dev)
++{
++	return mt76_is_mmio(dev) && mt76_chip(dev) == 0x7663 &&
++		test_bit(MT76_STATE_RUNNING, &dev->phy.state) &&
++		test_bit(MT76_STATE_INITIALIZED, &dev->phy.state) &&
++		test_bit(MT76_STATE_MCU_RUNNING, &dev->phy.state) &&
++		!test_bit(MT76_STATE_SUSPEND, &dev->phy.state) &&
++		!test_bit(MT76_REMOVED, &dev->phy.state) &&
++		!test_bit(MT76_RESET, &dev->phy.state) &&
++		!test_bit(MT76_MCU_RESET, &dev->phy.state) &&
++		!atomic_read(&dev->bus_hung) &&
++		of_machine_is_compatible("iskratel,innbox-e80");
++}
++
++static struct sk_buff *
++mt76_e80_wait_response(struct mt76_dev *dev, unsigned long expires)
++{
++	unsigned long probe = jiffies + HZ;
++	struct sk_buff *skb;
++
++	if (time_before(probe, expires) && mt76_e80_can_recheck(dev)) {
++		skb = mt76_mcu_get_response(dev, probe);
++		if (skb)
++			return skb;
++
++		/* Reuse the normal IRQ bottom half once for a missed edge. */
++		if (time_before(jiffies, expires) && mt76_e80_can_recheck(dev) &&
++		    skb_queue_empty(&dev->mcu.res_q))
++			tasklet_schedule(&dev->irq_tasklet);
++	}
++
++	return mt76_mcu_get_response(dev, expires);
++}
++
+ void mt76_mcu_rx_event(struct mt76_dev *dev, struct sk_buff *skb)
+ {
+ 	skb_queue_tail(&dev->mcu.res_q, skb);
+@@ -73,6 +110,7 @@
+ 				  int cmd, bool wait_resp,
+ 				  struct sk_buff **ret_skb)
+ {
++	bool first = true;
+ 	unsigned int retry = 0;
+ 	struct sk_buff *orig_skb = NULL;
+ 	unsigned long expires;
+@@ -114,7 +152,11 @@
+ 	expires = jiffies + dev->mcu.timeout;
+ 
+ 	do {
+-		skb = mt76_mcu_get_response(dev, expires);
++		if (first)
++			skb = mt76_e80_wait_response(dev, expires);
++		else
++			skb = mt76_mcu_get_response(dev, expires);
++		first = false;
+ 		if (!skb && !test_bit(MT76_MCU_RESET, &dev->phy.state) &&
+ 		    orig_skb && retry++ < dev->mcu_ops->max_retry) {
+ 			dev_err(dev->dev, "Retry message %08x (seq %d)\n",

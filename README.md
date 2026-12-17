@@ -19,8 +19,10 @@ available for other owners to inspect and build on.
 > Do not enable these experimental helpers on a working network based on this archive.
 >
 > **17 December:** a separate [MT7663 stall detector](docs/MT7663-STALL.md)
-> is running in report-only mode on the test board. It does not repair the
-> firmware or reactivate `e80mon`.
+> was first deployed in report-only mode. The test board was subsequently
+> armed for one normal reboot. This does not reactivate `e80mon` or repair
+> firmware. The [experimental driver patch](docs/MT7663-STALL.md#driver-experiment)
+> is not part of the installed kernel.
 
 ## LuCI on the router
 

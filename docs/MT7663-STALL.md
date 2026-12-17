@@ -29,7 +29,10 @@ Default action: log a summary and overwrite one RAM record at
 `/var/run/e80-stall.last`. `--check` verifies target identity only. Stop and
 disable with `/etc/init.d/e80-stall stop` and `/etc/init.d/e80-stall disable`.
 
-## Explicit one-shot opt-in (not enabled on the test board)
+## Explicit one-shot opt-in
+
+The test board was armed after the passive check on 17 December. This is
+not a default or a successful field test of automatic recovery.
 
 **A reboot interrupts the entire network, including Ethernet and PPPoE.**
 The operator must have independent recovery access. Only a regular file
@@ -48,3 +51,30 @@ A private replay with the December burst and synthetic stalled queues
 triggered the mock once; no real reboot was induced by this test. The live
 board check used a synthetic TX row and real RX counters to validate BusyBox
 parsing. No private captures are included.
+
+## Driver experiment
+
+The [standalone patch](../patches/experimental/104-mt76-e80-recheck-mcu-irq.patch)
+is **not** in the OpenWrt patch series. Its base is [mt76 0936617d](https://github.com/openwrt/mt76/tree/0936617dc529ff9da0385221d3fa6de732231177),
+matching the installed package revision. Run `uv run --offline --no-project tests/check-mcu-recheck.py /absolute/path/to/mt76` on that unpatched tree.
+The test checks the input digest, applies the patch to a temporary copy and
+compiles the wait functions with fake time and IRQ delivery.
+
+`mt7615/mcu.c` sets a 20-second deadline. The observed extended commands
+0x49, 0x3e and 0x25 are beacon offload, protection and station update.
+A lost MSI could leave a pending completion unprocessed. After one second
+of silence, request one pass through the normal `mt7615/mmio.c` IRQ tasklet
+without resending the command. No direct MMIO writes or PCI reset are added.
+Chip, board, bus and runtime state gate the recheck. The generic time check
+and subtraction now share a single jiffies sample, including on other chips.
+A nonmatching first response bypasses the extra probe. A dead MCU or stuck
+DMA can still exhaust the original deadline. Scheduling is not synchronized
+against concurrent teardown by the state tests alone; review suspend/removal
+races before hardware trials.
+
+The patched `mcu.o` compiled against host x86-64 7.3.9 headers with Clang
+and CONFIG_OF forced on. This is **not** an E80 kernel build. No MIPS module
+was installed. Require a matching 6.18.60 OpenWrt/backports build, an
+independent recovery console and a reversible test boot before deployment.
+Compare MCU timeouts, IRQ progress, queue indices and real association on
+both bands over multiple previous failure intervals; a short boot is not proof.
