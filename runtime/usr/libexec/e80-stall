@@ -1,0 +1,97 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Passive by default. Never tear down a radio or rebind a wedged PCI device.
+set -u
+umask 077
+pci=/sys/bus/pci/devices/0001:01:00.0
+phy=/sys/kernel/debug/ieee80211/phy1/mt76
+net=/sys/class/net/phy1-ap0
+arm=/etc/e80-stall.once
+
+# Require distinct, recent failures over time, not one batch or old ring data.
+burst() {
+	awk -v now="$1" '
+	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: Message [[:xdigit:]]+ \(seq [0-9]+\) timeout$/ {
+		t=$0; sub(/^\[ */, "", t); sub(/\].*/, "", t); t+=0
+		if (t < now-120 || t > now || t <= last) next
+		if (!n++) first=t
+		last=t
+	}
+	END { if (n<4 || last-first<45 || now-last>35) exit 1; print int(last) }'
+}
+
+target() {
+	[ "$(cat /tmp/sysinfo/board_name)" = iskratel,innbox-e80 ] &&
+	[ "$(cat "$pci/vendor")" = 0x14c3 ] && [ "$(cat "$pci/device")" = 0x7663 ] &&
+	[ "$(readlink -f "$pci/driver")" = /sys/bus/pci/drivers/mt7615e ] &&
+	[ "$(readlink -f /sys/class/ieee80211/phy1/device)" = "$(readlink -f "$pci")" ] &&
+	[ -d "$pci/net/phy1-ap0" ] && [ "$(cat "$net/operstate")" = up ]
+}
+
+# Read cached queue indices only when there is already a timeout burst.
+# Progress on either RX ring, the data queue or the netdev cancels confirmation.
+sample() {
+	target || return 1
+	awk 'FILENAME==ARGV[1] || FILENAME==ARGV[2] {
+		if ($1=="queue") next
+		if (NF!=8 || $2!="|" || $4!="|" || $6!="|" || $8!="|" ||
+		    $1!~/^[0-9]+$/ || $3!~/^[0-9]+$/ || $5!~/^[0-9]+$/ || $7!~/^[0-9]+$/) bad=1
+		if (FILENAME==ARGV[1] && $1==2 && $3+0>0) {tx=$3":"$5":"$7; a++}
+		if (FILENAME==ARGV[2] && $1~/^[01]$/) {rx=rx":"$5":"$7; b[$1]++}
+	}
+	FILENAME==ARGV[3] && $1~/^[0-9]+$/ {count=$1; c++}
+	FILENAME==ARGV[4] && $1~/^[0-9]+$/ {idx=$1; d++}
+	END {if (bad || a!=1 || b[0]!=1 || b[1]!=1 || c!=1 || d!=1) exit 1
+	     print idx":"count":"tx rx}' "$phy/xmit-queues" "$phy/rx-queues" "$net/statistics/rx_packets" "$net/ifindex"
+}
+
+recover() {
+	# The ring may advance even when 5 GHz has no associated clients.
+	# Preserve IRQ counts as evidence, not as the gate: error IRQs still fire.
+	irq=$(awk '$NF=="mt7615e" {print $2; exit}' /proc/interrupts)
+	logger -t e80-stall "MT7663 stalled: uptime=$now last_timeout=$last queues=$snap irq=$irq"
+	printf 'uptime=%s first_sample=%s last_timeout=%s queues=%s irq=%s\n' \
+		"$now" "$since" "$last" "$snap" "$irq" > /var/run/e80-stall.last || return 0
+	[ -f "$arm" ] && [ ! -L "$arm" ] && [ "$(cat "$arm")" = reboot-once ] || return 0
+	[ ! -e /var/run/e80mon-recovery ] && [ ! -e /tmp/sysupgrade ] || return 0
+	command -v pidof >/dev/null || return 0
+	for proc in sysupgrade upgraded mtd nandwrite e80mon-watchdog; do
+		pidof "$proc" >/dev/null && return 0
+	done
+	changes=$(uci changes) && [ -z "$changes" ] || return 0
+	[ "$(uci -q get wireless.radio1.band)" = 5g ] || return 0
+	radio=$(uci -q show wireless.radio1) || return 0
+	case "$radio" in
+		*"wireless.radio1.disabled='0'"*) ;;
+		*wireless.radio1.disabled=*) return 0;;
+	esac
+	check=$(sample) && [ "$check" = "$snap" ] || return 0
+	# Atomic consumption across concurrent instances and across reboots. No retry.
+	mkdir /var/run/e80-stall-fired || return 0
+	[ ! -d "$arm.used" ] && mv -f "$arm" "$arm.used" || return 0
+	cat /var/run/e80-stall.last > "$arm.used" || return 0
+	sync || return 0
+	logger -t e80-stall 'one-shot consumed; requesting normal reboot'
+	/sbin/reboot
+}
+
+case "${1:-}" in
+	--burst) burst "$2"; exit;;
+	--check) target && echo 'MT7663 target present; no recovery requested'; exit;;
+	--watch) ;;
+	*) echo 'usage: e80-stall --check | --watch | --burst uptime' >&2; exit 2;;
+esac
+prev=; since=0; seen=0; reported=0; tick=0
+while sleep 30; do
+	read -r up rest < /proc/uptime || exit 1
+	now=${up%.*}
+	if [ "$now" -lt 600 ] || ! last=$(dmesg | burst "$up") || ! snap=$(sample); then
+		prev=; reported=0; continue
+	fi
+	if [ "$prev" != "$snap" ] || [ "$last" -le "$seen" ] || [ $((now-tick)) -gt 50 ]; then
+		since=$now; reported=0
+	elif [ $((now-since)) -ge 90 ] && [ "$reported" = 0 ]; then
+		recover; reported=1
+	fi
+	prev=$snap; seen=$last; tick=$now
+done

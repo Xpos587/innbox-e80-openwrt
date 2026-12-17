@@ -17,6 +17,10 @@ available for other owners to inspect and build on.
 > bands, the deployed `e80mon` service, including capture and automatic recovery,
 > was stopped and disabled. Fixture tests did not establish runtime safety.
 > Do not enable these experimental helpers on a working network based on this archive.
+>
+> **17 December:** a separate [MT7663 stall detector](docs/MT7663-STALL.md)
+> is running in report-only mode on the test board. It does not repair the
+> firmware or reactivate `e80mon`.
 
 ## LuCI on the router
 
