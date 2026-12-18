@@ -1,0 +1,35 @@
+Subject: [EXPERIMENTAL] mt76: quiesce E80 RX NAPI before DMA teardown
+
+The E80 MT7603 and MT7663 register and enable one RX NAPI per allocated
+ring. Their normal unregister paths stop DMA but do not disable RX NAPI
+before netif_napi_del() and page_pool_destroy(). Linux 6.18.60 warns in
+both places. Drain all RX pollers before freeing any queue resources.
+Do not change other callers: napi_disable() is not idempotent and some
+queue types do not register an RX poller.
+
+--- a/dma.c
++++ b/dma.c
+@@ -6,6 +6,7 @@
+ #include <linux/dma-mapping.h>
++#include <linux/of.h>
+ #include "mt76.h"
+ #include "dma.h"
+ #include "mt76_connac.h"
+ 
+ static struct mt76_txwi_cache *
+@@ -1198,6 +1199,15 @@
+ 
+ 	mt76_worker_disable(&dev->tx_worker);
++	/* RX polling can touch TX state. Stop it before tearing down TX. */
++	if (mt76_is_mmio(dev) &&
++	    (mt76_chip(dev) == 0x7603 || mt76_chip(dev) == 0x7663) &&
++	    of_machine_is_compatible("iskratel,innbox-e80")) {
++		mt76_for_each_q_rx(dev, i) {
++			if (!mt76_queue_is_wed_rro(&dev->q_rx[i]))
++				napi_disable(&dev->napi[i]);
++		}
++	}
+ 	napi_disable(&dev->tx_napi);
+ 	netif_napi_del(&dev->tx_napi);
+ 
+ 	for (i = 0; i < ARRAY_SIZE(dev->phys); i++) {

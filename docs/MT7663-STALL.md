@@ -106,5 +106,29 @@ WAN and 5 GHz HTTPS, with no warning bit at verification. Do not repeat hot
 unload as a routine recovery method. The probe did not establish that the IRQ
 change cures a stall. Future checks must map PHYs by PCI device, not index,
 and independently reject new kernel warnings.
+
+## RX teardown follow-up (not a fix for the original stall)
+
+[Patch 105](../patches/experimental/105-mt76-e80-disable-rx-napi.patch)
+targets a separate fault. In the pinned driver, `dma.c:1126–1172` enables
+RX NAPI for allocated non-WED-RRO queues. The normal removal paths in
+`mt7603/init.c:565` and `mt7615/pci_init.c:112` reach `mt76_dma_cleanup`
+without disabling those pollers. The stock cleanup disables TX only. Linux
+6.18.60 checks `NAPI_STATE_SCHED` in `net/core/dev.c:7648` and
+`net/core/dev.h:355`. The trace shows both warnings twice per radio.
+
+The patch disables the matching RX pollers before TX resource teardown on
+E80 MMIO MT7603/MT7663 only. Run `uv run --offline --no-project tests/check-rx-napi.py /absolute/path/to/mt76`
+on pristine 0936617d. The harness executes the original and modified cleanup
+with mock pollers, not concurrent kernel IRQs. It checks warning predicates,
+double disable, sparse rings and scope. No physical unload was repeated.
+
+Building 104 + 105 produced `mt76.ko` SHA-256
+`9fb0c9b86acbface038f8fcfaf2128c31a1dd20447052cc562cf582cdc0c31c2`.
+The other packaged modules, undefined symbol set and mt76 exports matched
+the 104 build. The new cleanup runs only when removing the **new** module;
+it cannot protect removal of the stock stack. Avoid hot replacement. A
+future cold-start trial must consume its opt-in before loading any trial
+code, preserve stock files and provide a tested independent rollback.
 Compare MCU timeouts, IRQ progress, queue indices and real association on
 both bands over multiple previous failure intervals; a short boot is not proof.
