@@ -72,9 +72,21 @@ DMA can still exhaust the original deadline. Scheduling is not synchronized
 against concurrent teardown by the state tests alone; review suspend/removal
 races before hardware trials.
 
-The patched `mcu.o` compiled against host x86-64 7.3.9 headers with Clang
-and CONFIG_OF forced on. This is **not** an E80 kernel build. No MIPS module
-was installed. Require a matching 6.18.60 OpenWrt/backports build, an
-independent recovery console and a reversible test boot before deployment.
+On 18 December the OpenWrt MIPS32 R2 big-endian build for 6.18.60 reproduced
+all five installed modules byte for byte before patching (`mt76`,
+`mt76-connac-lib`, `mt7603e`, `mt7615-common`, `mt7615e`). Compare packaged
+modules after stripping, not the unstripped Kbuild objects. Adding the 104
+patch to `package/kernel/mt76/patches/` and rebuilding changed only `mt76.ko`.
+The mt76 symbol table stayed identical and all 181 undefined symbols were
+present in the kernel and mac80211 build exports. This checks linkage, not
+runtime safety. SHA-256 for this board build:
+
+- Stock: `943f98d2d3dd8842b7a0aa5f5853032378177bbc5ff6492d19ce72ae15ef5d00`
+- Experimental: `ba75d83abd48c759b0a46947fcdeaeaa74a94741971386ab311eecb8648f7a3f`
+
+The one-shot marker was consumed: the recorded first and final sample
+uptimes were 9421 and 9511 seconds. This does not identify the cause of the
+subsequent boot. No patched module was loaded. Both radios use this core;
+require verified independent access and a reversible RAM trial before deployment.
 Compare MCU timeouts, IRQ progress, queue indices and real association on
 both bands over multiple previous failure intervals; a short boot is not proof.
