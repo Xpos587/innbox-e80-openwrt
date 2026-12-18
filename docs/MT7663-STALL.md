@@ -86,7 +86,25 @@ runtime safety. SHA-256 for this board build:
 
 The one-shot marker was consumed: the recorded first and final sample
 uptimes were 9421 and 9511 seconds. This does not identify the cause of the
-subsequent boot. No patched module was loaded. Both radios use this core;
-require verified independent access and a reversible RAM trial before deployment.
+subsequent boot.
+
+## Reversible RAM trial, 18 December
+
+The existing Wi-Fi management connection was interrupted for an owner-approved
+RAM-only test with a detached three-minute reboot guard. The loaded MCU send
+symbol offset changed from `0xca4c` to `0xcb20` relative to module text, as
+expected for the experimental build. Both APs returned as `phy2-ap0` and
+`phy3-ap0`, not the original `phy0-ap0` and `phy1-ap0`. A 5 GHz client
+reconnected and obtained an HTTPS redirect. No 2.4 GHz client test or
+reproduction of the original stall occurred during this interval.
+
+The trial failed acceptance. Removing the **stock** stack produced eight
+kernel warnings in NAPI deletion and page-pool cleanup via `mt76_dma_cleanup`
+before the replacement was loaded. The kernel warning bit was set. The guard
+was not cancelled. A new boot restored offset `0xca4c`, the original AP names,
+WAN and 5 GHz HTTPS, with no warning bit at verification. Do not repeat hot
+unload as a routine recovery method. The probe did not establish that the IRQ
+change cures a stall. Future checks must map PHYs by PCI device, not index,
+and independently reject new kernel warnings.
 Compare MCU timeouts, IRQ progress, queue indices and real association on
 both bands over multiple previous failure intervals; a short boot is not proof.
