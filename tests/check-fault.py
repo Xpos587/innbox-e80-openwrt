@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Run the actual BusyBox loops against disposable fixtures, never real tc."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import re
+import subprocess
+
+root = Path(__file__).resolve().parents[1] / 'runtime'
+source = (root/'usr/libexec/e80-fault').read_text()
+hook = (root/'etc/hotplug.d/iface/95-e80-aqm').read_text()
+source = re.sub(r'(?<![a-z])/(?=sys/|proc/|tmp/|var/run/|overlay/log/)', './', source)
+assert not any(token in source for token in ('reboot', 'ubus', 'uci ', 'ifdown', 'iw ', 'debugfs'))
+
+
+def put(name, value):
+    path = base/name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(value)+'\n')
+
+
+def run(count=12, free=8192):
+    put('watch', f'i=0; count={count}; space={free}\n'+r'''
+dmesg() { cat ring; }
+df() { echo "ubi 20000 1000 $space 5% /overlay"; }
+sync() { echo write >> writes; }
+sleep() {
+    i=$((i+1)); [ "$i" -lt "$count" ] || return 1
+    echo "$((500+i*15)).00 0" > proc/uptime
+    echo "wan: 123 12345678 0 0 0 0 0 0 111 $((23456789+i*12)) 0 0" > proc/net/dev
+}
+'''+source)
+    put('proc/uptime', '500.00 0')
+    put('proc/net/dev', 'wan: 123 12345678 0 0 0 0 0 0 111 23456789 0 0')
+    subprocess.run(['busybox','sh','watch','--watch'], cwd=base, check=True, timeout=10)
+
+
+with TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    disk = base/'overlay/log/e80-fault'
+    ram = base/'var/run/e80-fault'
+    put('tmp/sysinfo/board_name', 'iskratel,innbox-e80')
+    put('proc/mounts', 'ubi /overlay ubifs rw,noatime 0 0')
+    put('proc/sys/kernel/random/boot_id', 'first')
+    put('proc/sys/kernel/tainted',4096)
+    put('proc/sys/net/netfilter/nf_conntrack_count',500)
+    put('proc/sys/net/netfilter/nf_conntrack_max',1000)
+    put('proc/meminfo','MemAvailable: 12000 kB')
+    put('proc/vmstat','oom_kill 0')
+    put('proc/net/route','pppoe-wan 00000000')
+    put('proc/interrupts','11: 456 MSI mt7615e')
+    put('sys/class/net/wan/carrier',1)
+    put('sys/class/net/wan/carrier_changes',1)
+    for i in (0,1):
+        put(f'sys/class/net/phy{i}-ap0/operstate','up')
+    msg='[{}.123456] mt7615e 0001:01:00.0: Message 000049ed (seq 3) timeout'
+    put('ring',msg.format(200))
+    run(3)
+    assert not disk.exists()
+    put('proc/net/route','')
+    put('sys/class/net/phy1-ap0/operstate','down')
+    run(2)
+    assert not disk.exists()
+    put('ring','\n'.join(msg.format(t) for t in range(420,501,20)))
+    put('proc/vmstat','oom_kill 1')
+    put('proc/meminfo','MemAvailable: 5000 kB')
+    put('proc/sys/kernel/tainted',4608)
+    put('proc/sys/net/netfilter/nf_conntrack_count',1000)
+    put('var/run/e80-stall.last','fixture')
+    run()
+    expected=set('timeout burst stalled oom warning conntrack pressure wan ap silent'.split())
+    assert {f.name for f in disk.iterdir()} == expected, expected ^ {f.name for f in disk.iterdir()}
+    assert len((ram/'history').read_text().splitlines()) == 8
+    assert 'irq=456' in (disk/'timeout').read_text()
+    assert 'uptime=545' in (disk/'silent').read_text()
+    for i, space in enumerate([8192,100,8192,8192]):
+        ram.rename(base/f'old{i}')
+        if i: put('proc/sys/kernel/random/boot_id',f'boot{i}')
+        if i==2: put('tmp/sysupgrade',1)
+        if i==3: (base/'tmp/sysupgrade').unlink()
+        run(free=space)
+        assert len((base/'writes').read_text().splitlines()) == (20 if i==3 else 10)
+    assert 'boot=first' in (disk/'oom.prev').read_text()
+    assert 'boot=boot3' in (disk/'oom').read_text()
+    print('PASS thresholds, 10 event classes, history cap, duplicate, space, upgrade, rotation')
+
+    put('hook',hook.replace('/var/run/', './var/run/').replace('/usr/bin/setsid /usr/libexec/e80-aqm start', 'echo launched >> launches').replace('>/dev/null 2>&1 &','').replace('>./var/run/e80-aqm-start.log 2>&1 &',''))
+    def notify(action='ifup', iface='wan'):
+        subprocess.run(['busybox','sh','hook'],cwd=base,check=True,
+                       env={'ACTION':action,'INTERFACE':iface,'PATH':'/usr/bin:/bin'})
+    notify('ifdown'); notify(iface='lan')
+    put('var/run/e80-aqm.current','attempt')
+    notify()
+    assert not (base/'launches').exists()
+    (base/'var/run/e80-aqm.current').unlink()
+    notify(); notify()
+    assert (base/'launches').read_text()=='launched\n'
+    print('PASS WAN-only, previous attempt inhibited, one launch per boot')

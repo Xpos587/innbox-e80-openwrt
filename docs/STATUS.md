@@ -41,6 +41,8 @@ On 5 December 2026, a normal remote router reboot restored MT7663 service after 
 
 An experimental [flight recorder](../tools/e80-capture/) was implemented with a five-second RAM sample ring, first-timeout persistence and separate posthistory. Host and isolated native fixture checks passed, but a subsequent owner-reported outage of **both** Wi-Fi bands required a physical restart. The complete deployed `e80mon` service, including capture, logging forwarder and automatic recovery, has now been **stopped and disabled**. The incident archive retained 24 pre-event and six post-event samples. Saved logs show an initial receive/IRQ stall and MCU timeouts before the automatic teardown, followed by prolonged teardown warnings. This does not establish why both bands disappeared, or exonerate the new instrumentation. Do not treat the earlier fixture/connectivity checks as proof of operational safety. No further live-radio experiments were performed in this containment step.
 
+For the later independent passive recorder and WAN reconnect guard see [E80-FAULT.md](E80-FAULT.md). This is not a reactivation of e80mon.
+
 Public source reconstruction has not been used to build/boot a new image.
 Existing private images are deliberately not published. Safe installation and
 upgrade instructions remain open work, not an invitation to bypass guards.

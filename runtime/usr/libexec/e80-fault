@@ -1,0 +1,98 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# No radio queries, traffic generation, service control or recovery actions.
+set -u
+umask 077
+ram=/var/run/e80-fault
+disk=/overlay/log/e80-fault
+read -r board < /tmp/sysinfo/board_name || exit 1
+[ "$board" = iskratel,innbox-e80 ] || exit 1
+boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1
+[ -n "$boot" ] || exit 1
+
+sample() {
+	read -r up rest < /proc/uptime || return 1
+	now=${up%.*}
+	read -r carrier < /sys/class/net/wan/carrier || carrier=?
+	read -r changes < /sys/class/net/wan/carrier_changes || changes=?
+	ap0=missing; ap1=missing
+	[ ! -r /sys/class/net/phy0-ap0/operstate ] || read -r ap0 < /sys/class/net/phy0-ap0/operstate
+	[ ! -r /sys/class/net/phy1-ap0/operstate ] || read -r ap1 < /sys/class/net/phy1-ap0/operstate
+	ct=$(cat /proc/sys/net/netfilter/nf_conntrack_count) || ct=0
+	limit=$(cat /proc/sys/net/netfilter/nf_conntrack_max) || limit=0
+	taint=$(cat /proc/sys/kernel/tainted) || taint=0
+	stats=$(awk '
+	$1=="MemAvailable:" {mem=$2}
+	$1=="oom_kill" {oom=$2}
+	$1=="pppoe-wan" && $2=="00000000" {route=1}
+	$NF=="mt7615e" {irq=$2}
+	$1=="wan:" {rx=$3; tx=$11}
+	$1~/^(eth0|wan|pppoe-wan|phy[01]-ap0):$/ {
+		dev=dev " " $1 $2 "/" $3 "/" $4 "/" $5 "/" $10 "/" $11 "/" $12 "/" $13
+	}
+	END {if(mem=="" || oom=="") exit 1; print mem,oom,route+0,sprintf("%.0f",rx),sprintf("%.0f",tx),"irq=" irq dev}' \
+		/proc/meminfo /proc/vmstat /proc/net/route /proc/interrupts /proc/net/dev) || return 1
+	read -r mem oom route rx tx counters <<EOF
+$stats
+EOF
+	mcu=$(dmesg | awk -v now="$now" '
+	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: Message [[:xdigit:]]+ \(seq [0-9]+\) timeout$/ {
+		sub(/^\[ */, ""); if ($1+0 >= now-120) n++
+	} END {print n+0}') || return 1
+	stall=0; [ ! -s /var/run/e80-stall.last ] || stall=1
+	line="up=$now mem_kib=$mem oom=$oom route=$route carrier=$carrier changes=$changes ap=$ap0/$ap1 mcu120=$mcu stall=$stall ct=$ct/$limit taint=$taint $counters"
+}
+
+save() {
+	kind=$1
+	# Reserve the attempt in RAM before any writes, even on ENOSPC.
+	[ ! -d "$ram/$kind" ] || return 0
+	mkdir "$ram/$kind" 2>/dev/null || return 0
+	[ ! -e /tmp/sysupgrade ] && [ ! -e /var/run/e80mon-recovery ] || return 0
+	awk '$2=="/overlay" && $3=="ubifs" && $4~/^rw,/ {ok=1} END {exit !ok}' /proc/mounts || return 0
+	df -k /overlay | awk '$NF=="/overlay" && $4+0>=2048 {ok=1} END {exit !ok}' || return 0
+	mkdir -p "$disk" || return 1
+	file=$disk/$kind
+	if [ -f "$file" ] && grep -qxF "boot=$boot" "$file"; then return 0; fi
+	{
+		printf 'boot=%s\nevent=%s epoch=%s uptime=%s\n' "$boot" "$kind" "$(date +%s)" "$now" &&
+		tail -n 8 "$ram/history"
+	} > "$file.new" || return 1
+	if [ -f "$file" ]; then mv -f "$file" "$file.prev" || return 1; fi
+	mv -f "$file.new" "$file" && sync
+}
+
+case ${1:-} in
+	--check) sample && echo "$line"; exit;;
+	--mark) mkdir -p "$ram" && sample && echo "$line" >> "$ram/history" && save manual; exit;;
+	--watch) ;;
+	*) exit 2;;
+esac
+mkdir -p "$ram" || exit 1
+wan=0; wifi=0; low=0; silent=0; last_rx=-1; last_tx=0
+while :; do
+	sample || exit 1
+	printf '%s\n' "$line" >> "$ram/history" || exit 1
+	tail -n 8 "$ram/history" > "$ram/next" && mv -f "$ram/next" "$ram/history" || exit 1
+	[ "$mcu" -eq 0 ] || save timeout
+	[ "$mcu" -lt 4 ] || save burst
+	[ "$stall" -eq 0 ] || save stalled
+	[ "$oom" -eq 0 ] || save oom
+	[ $((taint & 512)) -eq 0 ] || save warning
+	if [ "$limit" -gt 0 ] && [ "$ct" -ge "$limit" ]; then save conntrack; fi
+	if [ "$mem" -lt 6144 ]; then low=$((low+1)); else low=0; fi
+	[ "$low" -ne 2 ] || save pressure
+	if [ "$now" -ge 180 ]; then
+		if [ "$carrier/$route" = 1/1 ]; then wan=0; else wan=$((wan+1)); fi
+		if [ "$ap0/$ap1" = up/up ]; then wifi=0; else wifi=$((wifi+1)); fi
+		# Physical WAN counters, not PPP RX (forwarding may bypass PPP stats).
+		if [ "$rx" = "$last_rx" ] && [ $((tx-last_tx)) -ge 10 ]; then
+			silent=$((silent+1))
+		else silent=0; fi
+		last_rx=$rx; last_tx=$tx
+		[ "$silent" -ne 3 ] || save silent
+		[ "$wan" -ne 3 ] || save wan
+		[ "$wifi" -ne 3 ] || save ap
+	fi
+	sleep 15 || exit 0
+done
