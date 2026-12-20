@@ -107,6 +107,31 @@ unload as a routine recovery method. The probe did not establish that the IRQ
 change cures a stall. Future checks must map PHYs by PCI device, not index,
 and independently reject new kernel warnings.
 
+## Timeout ownership probe (standalone, not installed)
+
+[Patch 106](../patches/experimental/106-mt7663-timeout-rx.patch) targets
+mt7615-common, independently of 104 and 105. It preserves the original
+missing-response log and return code. For a running E80 MMIO MT7663 it
+adds a rate-limited software snapshot without reading PCI registers or
+changing interrupt state. In each pair the main RX ring comes first, MCU
+second. DDONE 1 means the sampled coherent descriptor at the consumer tail
+has the completion bit set; 0 means clear; -1 means unavailable or observed
+tail movement. A completion might be an unrelated event, not the command
+response. The IRQ mask is the software shadow. NAPI SCHED is a state bit,
+not proof of execution. A reset can also wake a waiter without a response.
+No observation here alone proves lost MSI or firmware failure. The reads
+are not atomic and the state gates are not teardown synchronization.
+
+Run `uv run --offline --no-project tests/check-timeout-rx.py /absolute/path/to/mt76`
+on 0936617d. Synthetic tests cover byte order, bounds, moving tail and
+skip conditions. Separate baseline and patched builds against 6.18.60
+succeeded on big-endian MIPS32r2 without 104/105. Both emitted the same
+missing MODULE_DESCRIPTION warnings. The two additional imports are in
+kernel Module.symvers. This is not a hardware test. The matching recorder
+source retains only the latest correctly formatted diagnostic within 120 s
+when there is also a recent timeout. Check its timestamp and sequence; it
+need not correspond to the most recent timeout. Do not hot-swap modules.
+
 ## RX teardown follow-up (not a fix for the original stall)
 
 [Patch 105](../patches/experimental/105-mt76-e80-disable-rx-napi.patch)

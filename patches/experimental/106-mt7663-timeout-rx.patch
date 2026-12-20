@@ -1,0 +1,75 @@
+Subject: [EXPERIMENTAL] mt7615: snapshot E80 RX ownership on missing response
+
+Standalone against mt76 0936617d, without 104/105. No MMIO, recovery,
+packet contents or addresses. A DDONE flag is not a sequence match.
+
+--- a/mt7615/mcu.c
++++ b/mt7615/mcu.c
+@@ -6,7 +6,9 @@
+  */
+ 
+ #include <linux/firmware.h>
++#include <linux/of.h>
+ #include "mt7615.h"
++#include "../dma.h"
+ #include "mcu.h"
+ #include "mac.h"
+ #include "eeprom.h"
+@@ -132,6 +134,49 @@
+ }
+ EXPORT_SYMBOL_GPL(mt7615_mcu_fill_msg);
+ 
++/* E80: sample software state and coherent RX ownership, never PCI registers.
++ * Racy by design: tail movement invalidates this sample, not the timeout.
++ */
++static int mt7615_e80_ddone(struct mt76_queue *q)
++{
++	struct mt76_desc *desc = READ_ONCE(q->desc);
++	u16 tail = READ_ONCE(q->tail);
++	u32 ctrl;
++
++	if (!desc || tail >= READ_ONCE(q->ndesc) || READ_ONCE(q->queued) <= 0)
++		return -1;
++
++	ctrl = le32_to_cpu(READ_ONCE(desc[tail].ctrl));
++	if (READ_ONCE(q->tail) != tail)
++		return -1;
++
++	return !!(ctrl & MT_DMA_CTL_DMA_DONE);
++}
++
++static void mt7615_e80_timeout(struct mt76_dev *dev, int seq)
++{
++	unsigned long state = READ_ONCE(dev->phy.state);
++	unsigned long required = BIT(MT76_STATE_RUNNING) |
++		BIT(MT76_STATE_INITIALIZED) | BIT(MT76_STATE_MCU_RUNNING);
++	unsigned long skip = BIT(MT76_STATE_SUSPEND) | BIT(MT76_REMOVED) |
++		BIT(MT76_RESET) | BIT(MT76_MCU_RESET) | BIT(MT76_STATE_PM);
++	int data, mcu;
++
++	if (!mt76_is_mmio(dev) || !is_mt7663(dev) ||
++	    (state & required) != required || (state & skip) ||
++	    atomic_read(&dev->bus_hung) ||
++	    !of_machine_is_compatible("iskratel,innbox-e80"))
++		return;
++
++	data = mt7615_e80_ddone(&dev->q_rx[MT_RXQ_MAIN]);
++	mcu = mt7615_e80_ddone(&dev->q_rx[MT_RXQ_MCU]);
++	dev_info_ratelimited(dev->dev,
++		"E80 RX seq=%d ddone=%d/%d irqmask=%08x napi=%d/%d\n",
++		seq, data, mcu, READ_ONCE(dev->mmio.irqmask),
++		test_bit(NAPI_STATE_SCHED, &dev->napi[MT_RXQ_MAIN].state),
++		test_bit(NAPI_STATE_SCHED, &dev->napi[MT_RXQ_MCU].state));
++}
++
+ int mt7615_mcu_parse_response(struct mt76_dev *mdev, int cmd,
+ 			      struct sk_buff *skb, int seq)
+ {
+@@ -141,6 +186,7 @@
+ 	if (!skb) {
+ 		dev_err(mdev->dev, "Message %08x (seq %d) timeout\n",
+ 			cmd, seq);
++		mt7615_e80_timeout(mdev, seq);
+ 		return -ETIMEDOUT;
+ 	}
+ 

@@ -68,10 +68,17 @@ sample() {
 	read -r mem oom route rx tx drops nd counters <<EOF
 $stats
 EOF
-	mcu=$(dmesg | awk -v now="$now" '
+	result=$(dmesg | awk -v now="$now" '
+	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: E80 RX seq=[0-9]+ ddone=(-1|[01])\/(-1|[01]) irqmask=[[:xdigit:]]+ napi=[01]\/[01]$/ {
+		sub(/^\[ */, ""); if ($1+0 >= now-120 && length($0)<150) diag=$0
+	}
 	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: Message [[:xdigit:]]+ \(seq [0-9]+\) timeout$/ {
 		sub(/^\[ */, ""); if ($1+0 >= now-120) n++
-	} END {print n+0}') || return 1
+	} END {print n+0,diag}') || return 1
+	read -r mcu diag <<EOF
+$result
+EOF
+	if [ "$mcu" -gt 0 ] && [ -n "$diag" ]; then counters="$counters diag=[$diag"; fi
 	stall=0; [ ! -s /var/run/e80-stall.last ] || stall=1
 	rings=; tx2=
 	if [ "$mcu" -gt 0 ] && pair=$(radio_snapshot 2>/dev/null); then

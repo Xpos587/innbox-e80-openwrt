@@ -99,7 +99,8 @@ with TemporaryDirectory() as tmp:
     put('ring',msg.format(490))
     run(4)
     assert not (disk/'rxflat').exists()
-    put('ring',msg.format(470)+'\n'+msg.format(490))
+    diag = '[490.124] mt7615e 0001:01:00.0: E80 RX seq=3 ddone=-1/1 irqmask=20000003 napi=0/1'
+    put('ring','\n'.join([msg.format(470),msg.format(490),diag,diag+' EXTRA']))
     for invalid in (rx+'\n'+rx, rx.replace('229','X')):
         put(phy+'/rx-queues',invalid)
         run(4)
@@ -110,6 +111,7 @@ with TemporaryDirectory() as tmp:
     put(phy+'/rx-queues',rx)
     run(4,extra=f'echo "2 | $i | $i | 0 |" > {phy}/xmit-queues')
     flat = (disk/'rxflat').read_text()
+    assert 'diag='+diag in flat and 'EXTRA' not in flat
     assert 'uptime=530' in flat and 'rx_rings=10:25:26:229:230 tx2=2:2:0' in flat
     print('PASS report-only RX plateau with moving TX, progress, malformed and single timeout')
 
