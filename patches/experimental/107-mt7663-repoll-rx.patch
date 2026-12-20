@@ -1,0 +1,198 @@
+Subject: [EXPERIMENTAL] mt7615: repoll a completed, idle E80 RX ring once
+
+Standalone against mt76 0936617d, without 104-106. Try existing NAPI on
+two consecutive completed-tail observations. Do not reset the device,
+replay an MCU command or access PCI registers in the timer. A repeated
+sample can alias a ring wrap. Scheduling does not prove a lost IRQ.
+
+---
+diff --git a/mt7615/mmio.c b/mt7615/mmio.c
+--- a/mt7615/mmio.c
++++ b/mt7615/mmio.c
+@@ -5,8 +5,10 @@
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/pci.h>
++#include <linux/of.h>
+ 
+ #include "mt7615.h"
++#include "../dma.h"
+ #include "regs.h"
+ #include "mac.h"
+ #include "../trace.h"
+@@ -63,6 +65,136 @@
+ 	[MT_EFUSE_ADDR_BASE]	= 0x78011000,
+ };
+ 
++/* Keep this state private to mt7615e, not the shared device ABI. */
++struct mt7615_e80_ring {
++	__le32 buf, ctrl;
++	u16 tail;
++	enum { E80_IDLE, E80_PENDING, E80_TRIED } stage;
++};
++
++struct mt7615_mmio_priv {
++	struct mt7615_dev dev;
++	struct timer_list rx_timer;
++	struct mt7615_e80_ring ring[MT_RXQ_MCU + 1];
++	bool watching;
++	bool reported;
++};
++
++static bool mt7615_e80_active(struct mt7615_dev *dev)
++{
++	unsigned long state = READ_ONCE(dev->mphy.state);
++	unsigned long required = BIT(MT76_STATE_RUNNING) | BIT(MT76_STATE_REGISTERED) |
++		BIT(MT76_STATE_INITIALIZED) | BIT(MT76_STATE_MCU_RUNNING);
++	unsigned long skip = BIT(MT76_STATE_SUSPEND) | BIT(MT76_REMOVED) |
++		BIT(MT76_RESET) | BIT(MT76_MCU_RESET) | BIT(MT76_STATE_PM) |
++		BIT(MT76_STATE_POWER_OFF) | BIT(MT76_RESTART) | BIT(MT76_STATE_WED_RESET);
++
++	/* On MT7663 only non-offload firmware excludes runtime PM. */
++	return (state & required) == required && !(state & skip) &&
++		READ_ONCE(dev->fw_ver) == MT7615_FIRMWARE_V2 &&
++		!atomic_read(&dev->mt76.bus_hung);
++}
++
++/* Observe coherent ownership only. Never dequeue, acknowledge a status bit,
++ * touch a PCI register or resend an MCU command from this timer.
++ */
++static void mt7615_e80_rx_check(struct mt7615_mmio_priv *priv, int i)
++{
++	struct mt76_dev *mdev = &priv->dev.mt76;
++	struct mt7615_e80_ring *r = &priv->ring[i];
++	struct napi_struct *napi = &mdev->napi[i];
++	struct mt76_queue *q = &mdev->q_rx[i];
++	struct mt76_desc *desc = READ_ONCE(q->desc);
++	u16 tail = READ_ONCE(q->tail);
++	__le32 buf, ctrl;
++	bool scheduled;
++
++	if (!desc || tail >= READ_ONCE(q->ndesc) || READ_ONCE(q->queued) <= 0)
++		goto idle;
++
++	ctrl = READ_ONCE(desc[tail].ctrl);
++	if (!(le32_to_cpu(ctrl) & MT_DMA_CTL_DMA_DONE))
++		goto idle;
++
++	/* A full wrap can reuse the same slot. Match the posted buffer and
++	 * control word too, without following or logging the DMA address.
++	 */
++	buf = READ_ONCE(desc[tail].buf0);
++	if (tail != READ_ONCE(q->tail) || ctrl != READ_ONCE(desc[tail].ctrl) ||
++	    !mt7615_e80_active(&priv->dev))
++		goto idle;
++
++	if (r->tail != tail || r->buf != buf || r->ctrl != ctrl) {
++		r->tail = tail;
++		r->buf = buf;
++		r->ctrl = ctrl;
++		r->stage = E80_IDLE;
++	}
++	if (r->stage == E80_TRIED)
++		return;
++
++	/* Both samples must be idle. Our own scheduled poll must not rearm
++	 * the latch if it fails to make progress.
++	 */
++	if (napi_is_scheduled(napi) || napi_disable_pending(napi))
++		goto idle;
++	if (r->stage == E80_IDLE) {
++		r->stage = E80_PENDING;
++		return;
++	}
++
++	/* NAPI arbitrates with IRQ and reset. Even a lost race spends the try. */
++	r->stage = E80_TRIED;
++	scheduled = napi_schedule(napi);
++	dev_info_ratelimited(mdev->dev,
++		"E80 RX repoll ring=%d tail=%u scheduled=%d\n",
++		i, (unsigned int)tail, scheduled);
++	return;
++
++idle:
++	r->stage = E80_IDLE;
++}
++
++static void mt7615_e80_rx_timer(struct timer_list *timer)
++{
++	struct mt7615_mmio_priv *priv = timer_container_of(priv, timer, rx_timer);
++
++	if (mt7615_e80_active(&priv->dev)) {
++		if (!priv->reported) {
++			priv->reported = true;
++			dev_info(priv->dev.mt76.dev, "E80 RX repoll v1 active\n");
++		}
++		mt7615_e80_rx_check(priv, MT_RXQ_MAIN);
++		mt7615_e80_rx_check(priv, MT_RXQ_MCU);
++	} else {
++		priv->ring[MT_RXQ_MAIN].stage = E80_IDLE;
++		priv->ring[MT_RXQ_MCU].stage = E80_IDLE;
++	}
++	mod_timer(timer, jiffies + msecs_to_jiffies(250));
++}
++
++static void mt7615_e80_rx_start(struct mt7615_dev *dev)
++{
++	struct mt7615_mmio_priv *priv = container_of(dev, struct mt7615_mmio_priv, dev);
++
++	priv->watching = false;
++	if (IS_ENABLED(CONFIG_PM) || !is_mt7663(&dev->mt76) ||
++	    !of_machine_is_compatible("iskratel,innbox-e80"))
++		return;
++
++	timer_setup(&priv->rx_timer, mt7615_e80_rx_timer, 0);
++	priv->watching = true;
++	mod_timer(&priv->rx_timer, jiffies + msecs_to_jiffies(250));
++}
++
++void mt7615_e80_rx_stop(struct mt7615_dev *dev)
++{
++	struct mt7615_mmio_priv *priv = container_of(dev, struct mt7615_mmio_priv, dev);
++
++	if (priv->watching)
++		timer_shutdown_sync(&priv->rx_timer);
++}
++
+ static void
+ mt7615_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
+ {
+@@ -194,7 +326,7 @@
+ 	if (!ops)
+ 		return -ENOMEM;
+ 
+-	mdev = mt76_alloc_device(pdev, sizeof(*dev), ops, &drv_ops);
++	mdev = mt76_alloc_device(pdev, sizeof(struct mt7615_mmio_priv), ops, &drv_ops);
+ 	if (!mdev)
+ 		return -ENOMEM;
+ 
+@@ -235,6 +367,7 @@
+ 	if (ret)
+ 		goto err_free_irq;
+ 
++	mt7615_e80_rx_start(dev);
+ 	return 0;
+ 
+ err_free_irq:
+diff --git a/mt7615/mt7615.h b/mt7615/mt7615.h
+--- a/mt7615/mt7615.h
++++ b/mt7615/mt7615.h
+@@ -450,6 +450,7 @@
+ 	return dev->pm.enable ? HZ / 3 : HZ / 10;
+ }
+ 
++void mt7615_e80_rx_stop(struct mt7615_dev *dev);
+ void mt7615_dma_reset(struct mt7615_dev *dev);
+ void mt7615_scan_work(struct work_struct *work);
+ void mt7615_roc_work(struct work_struct *work);
+diff --git a/mt7615/pci_init.c b/mt7615/pci_init.c
+--- a/mt7615/pci_init.c
++++ b/mt7615/pci_init.c
+@@ -113,6 +113,7 @@
+ {
+ 	bool mcu_running;
+ 
++	mt7615_e80_rx_stop(dev);
+ 	mcu_running = mt7615_wait_for_mcu_init(dev);
+ 
+ 	mt7615_unregister_ext_phy(dev);

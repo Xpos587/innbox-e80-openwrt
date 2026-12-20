@@ -31,8 +31,9 @@ disable with `/etc/init.d/e80-stall stop` and `/etc/init.d/e80-stall disable`.
 
 ## Explicit one-shot opt-in
 
-The test board was armed after the passive check on 17 December. This is
-not a default or a successful field test of automatic recovery.
+The test board was armed after the passive check on 17 December. The marker
+was later consumed and was not rearmed. This is not a default or a successful
+field test of automatic recovery.
 
 **A reboot interrupts the entire network, including Ethernet and PPPoE.**
 The operator must have independent recovery access. Only a regular file
@@ -131,6 +132,33 @@ kernel Module.symvers. This is not a hardware test. The matching recorder
 source retains only the latest correctly formatted diagnostic within 120 s
 when there is also a recent timeout. Check its timestamp and sequence; it
 need not correspond to the most recent timeout. Do not hot-swap modules.
+
+## Completed RX repoll (standalone, not installed)
+
+[Patch 107](../patches/experimental/107-mt7663-repoll-rx.patch) tests one
+specific possibility: DMA finished an RX descriptor but its normal NAPI
+poller is idle. The [5 December trace](E80-FAULT.md) showed stationary RX
+indices while TX changed. It did **not** record descriptor ownership. The
+trace cannot distinguish this case from a stalled device or an idle ring.
+
+On an E80 MT7663 without CONFIG_PM, a 250 ms timer checks the main and MCU
+rings separately while the radio and V2 firmware are running. Two successive
+idle samples must see DDONE set at the same tail with the same buffer and
+control word. The timer then requests the existing NAPI poll once. It does
+not follow the buffer address, read PCI registers, acknowledge interrupts,
+reset the radio or resend a firmware command. Unregister shuts down the
+timer synchronously before teardown. No shared mt76 structure is extended.
+
+Even if another poll wins the race, the attempt is spent. A busy poller
+alone cannot rearm it. Changed descriptor identity, an invalid observation
+or an inactive radio clears the latch. A full wrap or a reset between
+samples can still produce identical observations. A successful schedule
+is not proof that the poll ran, that an IRQ was lost or that traffic
+recovered. This cannot restart a dead MCU or DMA engine.
+
+See the [build and boot checks](../tools/e80-rx107/) for the exact scope of
+verification and the [passive recorder](E80-FAULT.md) for the event format.
+No live driver replacement or reboot was performed for 107.
 
 ## RX teardown follow-up (not a fix for the original stall)
 

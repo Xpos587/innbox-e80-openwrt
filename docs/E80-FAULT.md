@@ -33,6 +33,13 @@ health from an absent event. No flash heartbeat is used.
   spanning 20 s while TX changed, mostly **before** the first timeout. That
   short trace alone would not trigger rxflat. The first timeout still saves
   its own report if sampled; no pre-timeout queue trace is collected.
+* repoll: the latest valid [107](MT7663-STALL.md#completed-rx-repoll-standalone-not-installed)
+  attempt in the last 120 s, even without an MCU timeout. The field is
+  `repoll=uptime:ring:tail:scheduled` (0 main, 1 MCU; tail 0–511). A final
+  1 means NAPI accepted the request, not that RX resumed. A final 0 means
+  the scheduling attempt did not win. Logs are rate limited; the first
+  sample to see an attempt gets one save attempt per boot. The 20 December
+  board still ran the recorder from `01d919c`, without the 106/107 parsers.
 * pressure: two samples below 6144 KiB available; oom: nonzero oom_kill;
   warning: kernel taint bit 9; conntrack: count at or above the limit.
 * After 180 s uptime: wan / ap for three consecutive bad samples of carrier
@@ -59,6 +66,11 @@ RAM only at `/var/run/e80-fault/rx.log`. No file until a change. The two
 reads are sequential, not atomic. Missing values, resets and gaps longer
 than 30 seconds break continuity. The history also reports SUnreclaim and
 AnonPages in KiB. None of these counters alone triggers a flash write.
+
+On 20 December, the observed RX drop / NO_DSCP deltas included 8/1, 16/1
+and 18/1. The 15 s interval ending at uptime 47,932 s showed **0/3**.
+These observations do not support a fixed drop count per interrupt or
+identify a cause of the Wi-Fi outages.
 
 [Experimental patch 111](../patches/experimental/111-econet-rx-zero-budget.patch)
 is **not installed**. Apply only after Ethernet patches 100–110. Linux 6.18
@@ -100,3 +112,8 @@ network restart or traffic stress was used. This redistributes free pages,
 not a measurement of leaked memory or proof of an OOM cure. The trial did
 not test boot or sustained load. To revert, remove the dedicated file and
 restore vm.percpu_pagelist_high_fraction to 0; do not lower min_free_kbytes.
+
+After reapplying the limit, 61 retained readings in `/var/run/e80-memory/history.log`
+spanned uptime 45,356.33–48,995.28 s. MemAvailable was 21,756–22,076 KiB in
+those samples. A later reading at 49,491 s was 20,408 KiB. These are sampled
+values, not a minimum for the whole boot or a guarantee under load.

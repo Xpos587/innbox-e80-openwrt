@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+START=09
+
+boot() {
+	[ "$initscript" = /etc/rc.d/S09e80-rx107 ] || return 0
+	FAILSAFE=${FAILSAFE:-} /usr/libexec/e80-rx107 prepare || echo 'E80 RX107: prepare refused'
+	return 0
+}

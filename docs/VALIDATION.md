@@ -31,3 +31,13 @@ verification, or comprehensive file-by-file upstream copyright audit.
 No claim of upstream acceptance, stable hardware support or safe firmware
 installation follows from the checks above. Automated secret scans are not an
 absolute guarantee; please report suspected sensitive material privately.
+
+## 20 December: MT7663 RX experiment
+
+The [offline build and boot checks](../tools/e80-rx107/) cover three separate
+module builds, the extracted C timer logic and 47 isolated boot scenarios.
+The same scenarios also passed with the matching OpenWrt boot scripts and
+packaged module bytes. The kernel did not load either module in these tests.
+The [recorder checks](E80-FAULT.md) used synthetic repoll messages, not an
+observed repoll on the router. Neither recovery during a real outage nor
+safe recovery after a power cut has been demonstrated.

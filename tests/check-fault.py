@@ -115,6 +115,24 @@ with TemporaryDirectory() as tmp:
     assert 'uptime=530' in flat and 'rx_rings=10:25:26:229:230 tx2=2:2:0' in flat
     print('PASS report-only RX plateau with moving TX, progress, malformed and single timeout')
 
+    repoll = '[499.123456] mt7615e 0001:01:00.0: E80 RX repoll ring=1 tail=511 scheduled=0'
+    invalid = [repoll+' extra', repoll.replace('511','512'), repoll.replace('499','300'),
+               repoll.replace('0001:', '0000:'), repoll.replace('ring=1','ring=2'),
+               repoll.replace('scheduled=0','scheduled=2')]
+    put('ring','\n'.join(invalid))
+    run(2)
+    assert not (disk/'repoll').exists()
+    put('ring','\n'.join([repoll,*invalid]))
+    run(2)
+    first = (disk/'repoll').read_text()
+    assert 'repoll=499.123456:1:511:0' in first.splitlines()[-1]
+    assert 'mcu120=0' in first.splitlines()[-1] and 'rx_rings=' not in first.splitlines()[-1]
+    put('ring', repoll.replace('scheduled=0','scheduled=1'))
+    run(2)
+    assert 'repoll=499.123456:1:511:1' in (ram/'history').read_text().splitlines()[-1]
+    assert first == (disk/'repoll').read_text() and not (disk/'repoll.prev').exists()
+    print('PASS 107: first scheduling result retained without a timeout, range, device and age checks')
+
     qd = 'sys/kernel/debug/econet_eth/qdma0/interrupts'
     assert not (ram/'rx.log').exists()
     put(qd, '54 0 0 3 RX 0 NO_DSCP')

@@ -69,16 +69,23 @@ sample() {
 $stats
 EOF
 	result=$(dmesg | awk -v now="$now" '
+	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: E80 RX repoll ring=[01] tail=[0-9]+ scheduled=[01]$/ {
+		sub(/^\[ */, ""); sub(/\]/, "", $1); sub(/^ring=/, "", $7)
+		sub(/^tail=/, "", $8); sub(/^scheduled=/, "", $9)
+		if ($1+0 >= now-120 && $1+0 < now+1 && length($1)<24 && length($8)<=3 && $8+0<512)
+			repoll=$1 ":" $7 ":" $8 ":" $9
+	}
 	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: E80 RX seq=[0-9]+ ddone=(-1|[01])\/(-1|[01]) irqmask=[[:xdigit:]]+ napi=[01]\/[01]$/ {
 		sub(/^\[ */, ""); if ($1+0 >= now-120 && length($0)<150) diag=$0
 	}
 	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: Message [[:xdigit:]]+ \(seq [0-9]+\) timeout$/ {
 		sub(/^\[ */, ""); if ($1+0 >= now-120) n++
-	} END {print n+0,diag}') || return 1
-	read -r mcu diag <<EOF
+	} END {print n+0,(repoll=="" ? "-" : repoll),diag}') || return 1
+	read -r mcu repoll diag <<EOF
 $result
 EOF
 	if [ "$mcu" -gt 0 ] && [ -n "$diag" ]; then counters="$counters diag=[$diag"; fi
+	if [ "$repoll" != - ]; then counters="$counters repoll=$repoll"; fi
 	stall=0; [ ! -s /var/run/e80-stall.last ] || stall=1
 	rings=; tx2=
 	if [ "$mcu" -gt 0 ] && pair=$(radio_snapshot 2>/dev/null); then
@@ -137,6 +144,8 @@ while :; do
 	else steady=0; fi
 	prev_rings=$rings
 	prev_drops=$drops; prev_nd=$nd; prev_up=$now
+	# An attempted repoll is not necessarily a timeout or a recovery.
+	[ "$repoll" = - ] || save repoll
 	[ "$mcu" -eq 0 ] || save timeout
 	[ "$mcu" -lt 4 ] || save burst
 	if [ "$mcu" -ge 2 ] && [ "$steady" -ge 30 ]; then save rxflat; fi

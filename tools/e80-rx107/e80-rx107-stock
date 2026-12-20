@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+START=11
+
+boot() {
+	[ "$initscript" = /etc/rc.d/S11e80-rx107-stock ] || return 0
+	FAILSAFE=${FAILSAFE:-} /usr/libexec/e80-rx107 restore || echo 'E80 RX107: restore refused'
+	return 0
+}

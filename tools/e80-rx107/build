@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Offline, from a prepared OpenWrt tree and a private copy of the stock modules.
+# Does not edit the package tree, talk to a router or install/arm anything.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+[[ $# == 3 && $1 = /* && $2 = /* && $3 = /* ]] || {
+    echo 'usage: build /absolute/openwrt /absolute/stock-modules /absolute/private-output-parent' >&2
+    exit 2
+}
+here=$(cd "$(dirname "$0")" && pwd -P)
+repo=$(cd "$here/../.." && pwd -P)
+owrt=$(cd "$1" && pwd -P)
+reference=$(cd "$2" && pwd -P)
+parent=$(cd "$3" && pwd -P)
+[[ $parent != "$repo" && $parent != "$repo/"* ]] || exit 2
+: "${TMPDIR:?use a private disk-backed temporary directory}"
+work=$(mktemp -d "$TMPDIR/e80-rx107.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+build=$owrt/build_dir/target-mips_24kc_musl
+linux=$build/linux-econet_en751221/linux-6.18.60
+export STAGING_DIR=$owrt/staging_dir/target-mips_24kc_musl
+toolchain=$owrt/staging_dir/toolchain-mips_24kc_gcc-14.4.0_musl
+export PATH=$toolchain/bin:$owrt/staging_dir/host/bin:$PATH
+export CROSS=$toolchain/bin/mips-openwrt-linux-musl- NO_RENAME=1
+unset KEEP_SYMBOLS KEEP_BUILD_ID
+inc=$STAGING_DIR/usr/include
+tarball=$owrt/dl/mt76-2026.10.28~0936617d.tar.zst
+printf '%s  %s\n' 3a3844097e66021f21f0ec8508cb740ef6536a2243f74c47fd5a898edb26839f "$tarball" | sha256sum -c -
+grep -qx '# CONFIG_PM is not set' "$linux/.config"
+grep -qx 'CONFIG_PACKAGE_MAC80211_MESH=y' "$owrt/.config"
+base=("$owrt"/package/kernel/mt76/patches/10[0-3]-*.patch)
+[[ ${#base[@]} == 4 ]]
+modules=(mt76.ko mt76-connac-lib.ko mt7603e.ko mt7615-common.ko mt7615e.ko)
+for f in "${modules[@]}"; do
+    [[ -f $reference/$f && ! -L $reference/$f ]]
+done
+
+# Build each variant in a new tree: neither old objects nor other experiments
+# from the prepared OpenWrt tree are allowed into this comparison.
+variant() {
+    local name=$1 src=$work/$1/src out=$work/$1 f target patch
+    shift
+    mkdir -p "$src"
+    tar -xf "$tarball" --strip-components=1 -C "$src"
+    for patch in "${base[@]}" "$@"; do
+        patch --silent --batch --forward --fuzz=0 -p1 -d "$src" -i "$patch"
+    done
+    make -s -C "$linux" M="$src" ARCH=mips CROSS_COMPILE=mips-openwrt-linux-musl- \
+        CONFIG_MT76_CONNAC_LIB=m CONFIG_MT7615_COMMON=m CONFIG_MT7615E=m CONFIG_MT7603E=m \
+        KBUILD_EXTRA_SYMBOLS="$linux/../symvers/mac80211.symvers" \
+        NOSTDINC_FLAGS="-I$src -I$inc/mac80211-backport/uapi -I$inc/mac80211-backport -I$inc/mac80211/uapi -I$inc/mac80211 -include backport/autoconf.h -include backport/backport.h -DCONFIG_MAC80211_MESH" \
+        KCFLAGS="-fmacro-prefix-map=$build=target-mips_24kc_musl -fmacro-prefix-map=$STAGING_DIR=staging_dir/target-mips_24kc_musl -fmacro-prefix-map=$toolchain=staging_dir/toolchain-mips_24kc_gcc-14.4.0_musl -fno-caller-saves" \
+        -j4 modules
+    for f in "$src"/{,mt7603/,mt7615/}*.ko; do
+        target=$out/${f##*/}
+        cp "$f" "$target"
+        sh "$owrt/scripts/strip-kmod.sh" "$target"
+    done
+    for f in "${modules[@]}"; do
+        case $name/$f in
+            rx107/mt7615e.ko|probe106/mt7615-common.ko) continue;;
+        esac
+        cmp "$out/$f" "$reference/$f"
+    done
+    echo "$name: unchanged packaged modules match reference"
+}
+
+variant stock
+# The stock gate is independent of the reference directory supplied by the caller.
+for f in "${modules[@]}"; do
+    hash=$(sha256sum "$work/stock/$f" | cut -d' ' -f1)
+    if [[ $f == mt7615e.ko ]]; then
+        grep -qxF "stock=$hash" "$here/trial"
+    else
+        grep -qxF "$hash  /lib/modules/6.18.60/$f" "$here/trial"
+    fi
+done
+variant probe106 "$repo/patches/experimental/106-mt7663-timeout-rx.patch"
+variant rx107 "$repo/patches/experimental/107-mt7663-repoll-rx.patch"
+image=$work/rx107/mt7615e.ko
+grep -qxF "trial=$(sha256sum "$image" | cut -d' ' -f1)" "$here/trial"
+"${CROSS}nm" "$image" | grep -E ' [tT] mt7615_e80_rx_stop$'
+for v in stock rx107; do
+    "${CROSS}readelf" -p .modinfo "$work/$v/mt7615e.ko" > "$work/$v/modinfo"
+    sort "$work/$v/src/Module.symvers" > "$work/$v/exports"
+done
+cmp "$work/stock/modinfo" "$work/rx107/modinfo"
+cmp "$work/stock/exports" "$work/rx107/exports"
+awk '{print $2}' "$linux/Module.symvers" "$linux/../symvers/mac80211.symvers" \
+    "$work/stock/src/Module.symvers" | sort -u > "$work/available"
+"${CROSS}nm" -u "$image" | awk '{print $2}' | sort -u > "$work/required"
+comm -23 "$work/required" "$work/available" > "$work/unresolved"
+[[ ! -s $work/unresolved ]] || { printf 'unresolved imports:\n' >&2; head "$work/unresolved" >&2; exit 1; }
+echo "RX107: $(wc -l < "$work/required") imports resolved; module metadata and exports match"
+out=$(mktemp -d "$parent/rx107.XXXXXXXX")
+mkdir "$out/stock" "$out/probe106" "$out/rx107"
+install -m 600 "$work/stock/"*.ko "$out/stock/"
+install -m 600 "$work/probe106/mt7615-common.ko" "$out/probe106/"
+install -m 600 "$image" "$out/rx107/"
+(cd "$out" && sha256sum stock/*.ko probe106/*.ko rx107/*.ko > SHA256SUMS && sha256sum -c SHA256SUMS)
+printf 'Verified local artifacts: %s\n' "$out"

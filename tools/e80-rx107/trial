@@ -1,0 +1,206 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# One cold boot on one pinned E80. No installer, arm command or hot unload.
+set -u
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+self=/usr/libexec/e80-rx107
+disk=/overlay/e80-rx107
+ram=/tmp/e80-rx107
+module=/lib/modules/6.18.60/mt7615e.ko
+image=$disk/mt7615e.ko
+pci=/sys/bus/pci/devices/0001:01:00.0
+stock=fc022b53f13903bfe13e873a8974c69a5bde79757b904a0ac26be2f10a5c20e1
+trial=62621a09ce764197f09c8d749029d3d1a1c432be022036fa53b0368d2215297c
+
+absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+private() {
+	[ ! -L "$1" ] && [ "$(readlink -f "$1")" = "$1" ] &&
+	ls -ldn "$1" | awk -v m="$2" 'NR==1 && $1==m && $3==0 && $4==0 &&
+		(m=="drwx------" || $2==1) {ok=1} END {exit !ok}'
+}
+match() {
+	[ -f "$1" ] && [ ! -L "$1" ] &&
+	printf '%s  %s\n' "$2" "$1" | sha256sum -cs -
+}
+mount_count() {
+	awk -v m="$module" -v n="$1" '$5==m {c++} END {exit !(NR && c+0==n)}' /proc/self/mountinfo
+}
+original() { mount_count 0 && match "$module" "$stock"; }
+ours() { mount_count 1 && [ "$module" -ef "$image" ]; }
+normal() {
+	[ -z "${FAILSAFE:-}" ] && absent /tmp/.failsafe && absent /tmp/failsafe_button &&
+	absent /etc/e80-diagnostic.conf &&
+	[ "$(readlink /proc/1/exe)" = /sbin/procd ] &&
+	[ -L /proc/1/ns/mnt ] && [ /proc/1/ns/mnt -ef /proc/self/ns/mnt ] &&
+	awk '$1=="/dev/ubi0_0" && $2=="/overlay" && $3=="ubifs" && $4~/^rw,/ {disk=1}
+		$1=="overlayfs:/overlay" && $2=="/" && $3=="overlay" && $4~/^rw,/ {root=1}
+		$2=="/tmp" && $3=="tmpfs" && $4~/^rw,/ {ram=1}
+		END {exit !(root && disk && ram)}' /proc/mounts
+}
+maintenance_free() {
+	absent /tmp/sysupgrade && absent /tmp/.sysupgrade && absent /etc/e80-stall.once &&
+	absent /var/run/e80mon-recovery && command -v pidof >/dev/null || return 1
+	for proc in sysupgrade upgraded mtd nandwrite e80mon-watchdog; do
+		pidof "$proc" >/dev/null && return 1
+	done
+	return 0
+}
+identity() {
+	[ "$(uname -r)" = 6.18.60 ] && [ "$(cat /tmp/sysinfo/board_name)" = iskratel,innbox-e80 ] &&
+	[ "$(cat "$pci/vendor")" = 0x14c3 ] && [ "$(cat "$pci/device")" = 0x7663 ] &&
+	[ "$(readlink /etc/rc.d/S10boot)" = ../init.d/boot ] &&
+	[ "$(readlink -f "$module")" = "$module" ] && original && match "/rom$module" "$stock" &&
+	absent /lib/firmware/mediatek/mt7663pr2h.bin || return 1
+	sha256sum -cs - <<'HASHES'
+7b8b9c19134f88a4da7e1b9cbce479450b454fe369eec671a572ea9d09e12e4d  /proc/cmdline
+ad1cc6516ad5300f100486d9cb569d5c97e68e6921ffed6deb65b019ea7c05f7  /proc/version
+55124b32b7cb7d48fd4938f66dd1010d650ab221cad55403b9da7e55f485a99a  /sys/kernel/notes
+7907c16bd8711bfad5b62728be26bdef5ba35ffd69f9a32b8244ea7b93ba1f44  /sbin/procd
+658990cb8f2d7407d1114b93b40b97928a79545885c7866c5ade210448bca76b  /sbin/kmodloader
+8b395f7d827753e1e92d4a1c369d9fe16caa23bf742b3f78e4599c4dd9b1b6e3  /etc/inittab
+dd8ae95c78d10cccf78cb487874f163ace4c1ee14dace05fe28393b19ba639e4  /etc/rc.common
+986f67744b437d78954ea899082c0f9b0bd44ed784c8998a816a0d585a5180dd  /lib/functions.sh
+afb750abd9c4b4eeb1e8dc5eb9f66c7d47774782494f2c168183390803db3b91  /lib/functions/service.sh
+d46ef875240d6ed2d82b6c4c0d7852ba6b8677c9aa07bab0b202101b1f1c8e58  /etc/init.d/boot
+a6f41838e6a469e0d6f833eed5ca3a03283d3ff5577442ca46a71e55ed0556a1  /etc/modules.d/mt7615e
+c0f7c14f1f8256aaec88ead20196146f1a73c6b544bf3b9ff5d8a1e3c6bc2adb  /etc/modules.d/mt7603
+53228cdd488c50f332b1bf1a6ac0c2ef2cade0f05e27e513cbe22084ab299b7e  /lib/modules/6.18.60/cfg80211.ko
+e131b8326380498248eebb80ffe3be47b4d44c5e305fceac52be55c0aa6cab09  /lib/modules/6.18.60/mac80211.ko
+943f98d2d3dd8842b7a0aa5f5853032378177bbc5ff6492d19ce72ae15ef5d00  /lib/modules/6.18.60/mt76.ko
+d84c8a8c733691c15d76a96c83a8e5843ac172fb4ec413109e95b14af49acbc0  /lib/modules/6.18.60/mt76-connac-lib.ko
+ec792ced2e3fb85b7df46f37a5fbf6bfff4052e65061a0d3ad85d91152973978  /lib/modules/6.18.60/mt7603e.ko
+d4ffde2bb59fed76f63f11bf5557df16eab4437cdae9744f0f8e6e1bc0c99a65  /lib/modules/6.18.60/mt7615-common.ko
+05908e076750abdab4a504a440a5826e467cefa8c2519d229d9d92f7093bc7c4  /lib/firmware/mediatek/mt7663pr2h_rebb.bin
+6bbc60c5c10aed1e53a2f2b0edd7c3b2a517f0cd9be5b3ed2bd66c2587b908ab  /lib/firmware/mediatek/mt7663_n9_rebb.bin
+HASHES
+}
+
+unloaded() {
+	absent /sys/module/mt7615e && absent "$pci/driver" &&
+	awk '$1=="mt7615e" {exit 1}' /proc/modules
+}
+early() {
+	read -r up rest < /proc/uptime && [ "${up%.*}" -lt 90 ] && unloaded
+}
+session() {
+	private "$ram" drwx------ && private "$disk" drwx------ &&
+	absent "$disk/once" && private "$disk/used" -rw------- &&
+	[ -s "$ram/boot" ] && cmp -s "$ram/boot" /proc/sys/kernel/random/boot_id
+}
+ready() {
+	read -r pid < "$ram/ready" || return 1
+	case "$pid" in ''|*[!0-9]*|0|1) return 1;; esac
+	kill -0 "$pid" && absent "$ram/decision"
+}
+prepare() {
+	absent "$disk/once" && return 0
+	normal && private "$disk" drwx------ && absent "$disk/used" &&
+	private "$disk/once" -rw------- || return 1
+	# Same UBIFS directory, not overlayfs copy-up. Never restore this token.
+	mv "$disk/once" "$disk/used" && sync && absent "$disk/once" &&
+	printf 'try-rx107-once %s\n' "$trial" | cmp -s - "$disk/used" || return 1
+	early && maintenance_free && identity && private "$image" -rw------- && match "$image" "$trial" &&
+	[ "$(readlink /etc/rc.d/S09e80-rx107)" = ../init.d/e80-rx107 ] &&
+	[ "$(readlink /etc/rc.d/S11e80-rx107-stock)" = ../init.d/e80-rx107-stock ] &&
+	[ -x /etc/init.d/e80-rx107-stock ] && [ -x /sbin/reboot ] &&
+	match /etc/init.d/e80-rx107 3803044a6f578fa6bf0b667b06cdfe03f375b378dc9d063ec0ca129e3aaf0aaa &&
+	match /etc/init.d/e80-rx107-stock bde9625b6ecca0b5ba41b31ffb7df3d0688309ca357814eb897cbd3dd9743725 || return 1
+	mkdir "$ram" && cat /proc/sys/kernel/random/boot_id > "$ram/boot" && session || return 1
+	command -v mount >/dev/null && command -v umount >/dev/null &&
+	command -v sleep >/dev/null && command -v ln >/dev/null || return 1
+	printf 'accept\n' > "$ram/yes" && printf 'rollback\n' > "$ram/no" || return 1
+	/usr/bin/setsid "$self" guard </dev/null > "$ram/guard.log" 2>&1 &
+	for i in 1 2 3; do [ ! -s "$ram/ready" ] || break; sleep 1 || return 1; done
+	ready && early && original && mkdir "$ram/exposing" || return 1
+	if mount -o bind "$image" "$module" && ours && match "$module" "$trial" && ready; then
+		mkdir "$ram/exposed" && return 0
+	fi
+	# Never detach an unrelated mount. A crash here still has a running guard.
+	if ours; then umount "$module" || return 1; fi
+	if original && unloaded; then mkdir "$ram/aborted"; fi
+	return 1
+}
+restore() {
+	absent "$ram/exposing" && return 0
+	session && absent "$ram/aborted" && absent "$ram/restored" || return 1
+	if ours && umount "$module" && original && [ -d "$ram/exposed" ] &&
+	   [ "$(cat /sys/module/mt7615e/initstate)" = live ] && mkdir "$ram/restored"; then
+		return 0
+	fi
+	# Wake the guard at its next check rather than opening acceptance.
+	mkdir "$ram/failed"
+	return 1
+}
+rollback() {
+	# Give transient mount, storage or maintenance problems a bounded grace
+	# period. Never force an unmount, reboot through an upgrade or loop.
+	for attempt in 1 2 3 4; do
+		if session && normal && maintenance_free; then
+			if ours; then umount "$module" || echo 'RX107: bind still busy'; fi
+			if { original || { [ "$attempt" = 4 ] && ours && match "/rom$module" "$stock"; }; } && sync; then
+				echo 'E80 RX107: requesting one normal stock reboot'
+				/sbin/reboot && return 0
+				break
+			fi
+		fi
+		[ "$attempt" = 4 ] || sleep 5 || break
+	done
+	echo 'E80 RX107: rollback not confirmed; physical recovery required'
+	return 1
+}
+guard() {
+	# A separate session, independent of the module loader, Wi-Fi, PPP and SSH.
+	session && early && mkdir "$ram/guard" && printf '%s\n' "$$" > "$ram/ready" || return 1
+	elapsed=0
+	while [ "$elapsed" -lt 300 ]; do
+		sleep 10 || break
+		elapsed=$((elapsed+10))
+		[ "$ram/yes" -ef "$ram/decision" ] && return 0
+		[ -d "$ram/aborted" ] && return 0
+		[ ! -d "$ram/failed" ] || break
+		if [ "$elapsed" -ge 90 ] && [ ! -d "$ram/restored" ]; then break; fi
+	done
+	# Either acceptance or rollback can win the hard link, never both.
+	ln -T "$ram/no" "$ram/decision" || return 1
+	[ -d "$ram/exposing" ] && absent "$ram/aborted" || return 0
+	# A failed bind before S10 is not evidence of a loaded trial.
+	if [ ! -d "$ram/exposed" ] && original; then
+		if unloaded || awk '$4=="[mt7615e]" && $3=="mt7615_mmio_probe" {probe=1}
+			$4=="[mt7615e]" && $3=="mt7615_e80_rx_stop" {trial=1}
+			END {exit !(probe && !trial)}' /proc/kallsyms; then return 0; fi
+	fi
+	rollback
+}
+healthy() {
+	session && [ -d "$ram/restored" ] && absent "$ram/failed" &&
+	normal && maintenance_free && identity &&
+	[ "$(cat /sys/module/mt7615e/initstate)" = live ] &&
+	[ "$(readlink -f "$pci/driver")" = /sys/bus/pci/drivers/mt7615e ] &&
+	[ "$(cat /sys/bus/pci/devices/0000:01:00.0/device)" = 0x7603 ] &&
+	[ "$(readlink -f /sys/bus/pci/devices/0000:01:00.0/driver)" = /sys/bus/pci/drivers/mt7603e ] &&
+	[ "$(cat /sys/class/net/wan/carrier)" = 1 ] &&
+	awk '$1=="pppoe-wan" && $2=="00000000" {ok=1} END {exit !ok}' /proc/net/route &&
+	[ "$(cat /proc/sys/kernel/tainted)" = 4096 ] &&
+	awk '$1=="oom_kill" && $2==0 {ok=1} END {exit !ok}' /proc/vmstat &&
+	awk '$3=="mt7615_e80_rx_stop" && $4=="[mt7615e]" {ok=1} END {exit !ok}' /proc/kallsyms || return 1
+	for radio in /sys/bus/pci/devices/0000:01:00.0 "$pci"; do
+		set -- "$radio"/net/phy*-ap0
+		[ "$#" = 1 ] && [ "$(cat "$1/operstate")" = up ] || return 1
+	done
+	dmesg | awk '/mt7615e 0001:01:00\.0: E80 RX repoll v1 active$/ {active++}
+		/mt7615e .* timeout$|WARNING: CPU:|Oops:|BUG:|Call Trace:/ {bad=1}
+		END {exit !(active==1 && !bad)}'
+}
+
+case ${1:-} in
+	check) normal && maintenance_free && identity;;
+	prepare) prepare;;
+	restore) restore;;
+	guard) guard;;
+	status) healthy && ready && echo 'RX107 active, stock file restored; awaiting explicit acceptance';;
+	accept) [ "$#" = 2 ] && healthy && ready && [ "$2" = "$(cat "$ram/boot")" ] &&
+		ln -T "$ram/yes" "$ram/decision" && echo 'Accepted for this boot only';;
+	*) exit 2;;
+esac
