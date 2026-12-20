@@ -1,7 +1,7 @@
 # E80 passive fault records and WAN reconnect guard
 
 The [recorder](../runtime/usr/libexec/e80-fault) is a separate procd service.
-It does not run e80mon, read radio debugfs, query firmware, send probes,
+It does not run e80mon, issue firmware commands, send probes,
 restart networking, arm reboot or load modules. Stop and disable it with
 `/etc/init.d/e80-fault stop` and `/etc/init.d/e80-fault disable`. The
 [stall detector](MT7663-STALL.md) remains independent and passive by default.
@@ -23,6 +23,16 @@ health from an absent event. No flash heartbeat is used.
 
 * timeout / burst: one / four matching MCU timeouts in the last 120 s;
   stalled: a report from the stricter e80-stall detector.
+* After an MCU timeout, read only cached mt76 debugfs queue indices on the
+  expected MT7663 PCI device. rx_rings records ifindex and both head/tail
+  pairs; tx2 records queued/head/tail. Save rxflat after at least two recent
+  timeout lines and 30 seconds of equal sampled RX indices, regardless of
+  TX movement. Gaps over 25 s, unavailable data or changed RX reset the
+  window. Idle rings, wrap and reset can mislead; this is evidence only.
+  It cannot arm recovery. The December 5 archive had five equal RX samples
+  spanning 20 s while TX changed, mostly **before** the first timeout. That
+  short trace alone would not trigger rxflat. The first timeout still saves
+  its own report if sampled; no pre-timeout queue trace is collected.
 * pressure: two samples below 6144 KiB available; oom: nonzero oom_kill;
   warning: kernel taint bit 9; conntrack: count at or above the limit.
 * After 180 s uptime: wan / ap for three consecutive bad samples of carrier

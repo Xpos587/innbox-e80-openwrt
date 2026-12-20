@@ -10,6 +10,25 @@ read -r board < /tmp/sysinfo/board_name || exit 1
 boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1
 [ -n "$boot" ] || exit 1
 
+# Read only cached software indices after a timeout. Do not contact the MCU.
+radio_snapshot() {
+	pci=/sys/bus/pci/devices/0001:01:00.0
+	phy=/sys/kernel/debug/ieee80211/phy1/mt76
+	[ "$ap1" = up ] && [ -d "$pci/net/phy1-ap0" ] &&
+	[ "$(cat "$pci/device")" = 0x7663 ] &&
+	[ "$(readlink -f /sys/class/ieee80211/phy1/device)" = "$(readlink -f "$pci")" ] || return 1
+	awk '
+	FILENAME==ARGV[1] {if (NF==1 && $1~/^[0-9]+$/) idx=$1; next}
+	$1=="queue" {next}
+	NF!=8 || $2!="|" || $4!="|" || $6!="|" || $8!="|" ||
+	$1!~/^[0-9]+$/ || $3!~/^[0-9]+$/ || $5!~/^[0-9]+$/ || $7!~/^[0-9]+$/ {bad=1; next}
+	FILENAME==ARGV[2] {if ($1==2) {tx=$3 ":" $5 ":" $7; n++}; next}
+	$1~/^[01]$/ {rx[$1]=$5 ":" $7; seen[$1]++}
+	END {if (bad || !idx || n!=1 || seen[0]!=1 || seen[1]!=1) exit 1
+	     print idx ":" rx[0] ":" rx[1],tx}' \
+		"$pci/net/phy1-ap0/ifindex" "$phy/xmit-queues" "$phy/rx-queues"
+}
+
 sample() {
 	read -r up rest < /proc/uptime || return 1
 	now=${up%.*}
@@ -54,6 +73,11 @@ EOF
 		sub(/^\[ */, ""); if ($1+0 >= now-120) n++
 	} END {print n+0}') || return 1
 	stall=0; [ ! -s /var/run/e80-stall.last ] || stall=1
+	rings=; tx2=
+	if [ "$mcu" -gt 0 ] && pair=$(radio_snapshot 2>/dev/null); then
+		rings=${pair% *}; tx2=${pair#* }
+		counters="$counters rx_rings=$rings tx2=$tx2"
+	fi
 	line="up=$now mem_kib=$mem oom=$oom route=$route carrier=$carrier changes=$changes ap=$ap0/$ap1 mcu120=$mcu stall=$stall ct=$ct/$limit taint=$taint no_dscp=$nd $counters"
 }
 
@@ -84,7 +108,7 @@ case ${1:-} in
 esac
 mkdir -p "$ram" || exit 1
 wan=0; wifi=0; low=0; silent=0; last_rx=-1; last_tx=0
-prev_drops=?; prev_nd=?; prev_up=0
+prev_drops=?; prev_nd=?; prev_up=0; prev_rings=; steady=0
 while :; do
 	sample || exit 1
 	printf '%s\n' "$line" >> "$ram/history" || exit 1
@@ -99,9 +123,16 @@ while :; do
 			"$now" "$((now-prev_up))" "$((drops-prev_drops))" "$((nd-prev_nd))" "$mem" "$ct" >> "$ram/rx.log"
 		tail -n 32 "$ram/rx.log" > "$ram/rx.next" && mv -f "$ram/rx.next" "$ram/rx.log"
 	fi
+	# Evidence only: TX may drain or wrap while both sampled RX rings stand still.
+	if [ -n "$rings" ] && [ "$rings" = "$prev_rings" ] &&
+	   [ "$now" -gt "$prev_up" ] && [ $((now-prev_up)) -le 25 ]; then
+		steady=$((steady+now-prev_up))
+	else steady=0; fi
+	prev_rings=$rings
 	prev_drops=$drops; prev_nd=$nd; prev_up=$now
 	[ "$mcu" -eq 0 ] || save timeout
 	[ "$mcu" -lt 4 ] || save burst
+	if [ "$mcu" -ge 2 ] && [ "$steady" -ge 30 ]; then save rxflat; fi
 	[ "$stall" -eq 0 ] || save stalled
 	[ "$oom" -eq 0 ] || save oom
 	[ $((taint & 512)) -eq 0 ] || save warning

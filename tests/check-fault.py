@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parents[1] / 'runtime'
 source = (root/'usr/libexec/e80-fault').read_text()
 hook = (root/'etc/hotplug.d/iface/95-e80-aqm').read_text()
 source = re.sub(r'(?<![a-z])/(?=sys/|proc/|tmp/|var/run/|overlay/log/)', './', source)
-assert not any(token in source for token in ('reboot', 'ubus', 'uci ', 'ifdown', 'iw ', 'ieee80211', '/dev/mem'))
+assert not any(token in source for token in ('reboot', 'ubus', 'uci ', 'ifdown', 'iw ', 'regval', 'reset_test', '/dev/mem'))
 
 
 def put(name, value):
@@ -84,6 +84,34 @@ with TemporaryDirectory() as tmp:
     assert 'boot=first' in (disk/'oom.prev').read_text()
     assert 'boot=boot3' in (disk/'oom').read_text()
     print('PASS thresholds, 10 event classes, history cap, duplicate, space, upgrade, rotation')
+
+    pci = 'sys/bus/pci/devices/0001:01:00.0'
+    phy = 'sys/kernel/debug/ieee80211/phy1/mt76'
+    put(pci+'/device','0x7663')
+    put(pci+'/net/phy1-ap0/ifindex',10)
+    device = base/'sys/class/ieee80211/phy1/device'
+    device.parent.mkdir(parents=True)
+    device.symlink_to(base/pci)
+    put('sys/class/net/phy1-ap0/operstate','up')
+    put(phy+'/xmit-queues','2 | 115 | 355 | 240 |')
+    rx = '0 | 511 | 25 | 26 |\n1 | 511 | 229 | 230 |'
+    put(phy+'/rx-queues',rx)
+    put('ring',msg.format(490))
+    run(4)
+    assert not (disk/'rxflat').exists()
+    put('ring',msg.format(470)+'\n'+msg.format(490))
+    for invalid in (rx+'\n'+rx, rx.replace('229','X')):
+        put(phy+'/rx-queues',invalid)
+        run(4)
+        assert not (disk/'rxflat').exists()
+    put(phy+'/rx-queues',rx)
+    run(4,extra=f'echo "0 | 511 | $i | 26 |" > {phy}/rx-queues; echo "1 | 511 | 229 | 230 |" >> {phy}/rx-queues')
+    assert not (disk/'rxflat').exists()
+    put(phy+'/rx-queues',rx)
+    run(4,extra=f'echo "2 | $i | $i | 0 |" > {phy}/xmit-queues')
+    flat = (disk/'rxflat').read_text()
+    assert 'uptime=530' in flat and 'rx_rings=10:25:26:229:230 tx2=2:2:0' in flat
+    print('PASS report-only RX plateau with moving TX, progress, malformed and single timeout')
 
     qd = 'sys/kernel/debug/econet_eth/qdma0/interrupts'
     assert not (ram/'rx.log').exists()
