@@ -21,8 +21,9 @@ available for other owners to inspect and build on.
 > **20 December:** the [stall detector](docs/MT7663-STALL.md) has consumed its
 > one-shot marker and is not armed. The board now keeps the stock Ethernet
 > queues on reconnect and [limits the per-CPU free-page cache](docs/E80-FAULT.md#memory-headroom-on-the-inspected-128-mib-e80).
-> The [MT7663 RX experiment](tools/e80-rx107/) was built and tested offline,
-> not installed. The cause of the outages remains unresolved.
+> The [MT7663 RX experiment](docs/VALIDATION.md#one-physical-boot) passed
+> initial checks on one boot. It is not persistent. The cause of the outages
+> remains unresolved.
 
 ## LuCI on the router
 

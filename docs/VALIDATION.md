@@ -41,3 +41,28 @@ packaged module bytes. The kernel did not load either module in these tests.
 The [recorder checks](E80-FAULT.md) used synthetic repoll messages, not an
 observed repoll on the router. Neither recovery during a real outage nor
 safe recovery after a power cut has been demonstrated.
+
+### One physical boot
+
+After the offline checks, the owner authorized one normal reboot. The boot
+ID changed. The kernel logged `E80 RX repoll v1 active` at 54.58 s. The
+loaded `mt7615e` exported no new API; its private `mt7615_e80_rx_stop` symbol
+was visible in kallsyms. The one-shot token had been consumed, S11 had
+restored the stock path, and the packaged file matched the stock SHA-256.
+
+The workstation initially joined another network. Its results are excluded.
+After reconnecting to the E80 at 5180 MHz, the client had a DHCP lease,
+resolved a name through the router, received 8/8 gateway replies and got
+HTTP 200, 204 and 302 over verified HTTPS via its normal routing policy.
+This does not isolate direct ISP access. Both APs had authorized stations,
+matching leases and increasing packet counts in both directions. There was
+no separate client-side Internet test on 2.4 GHz.
+
+The operator accepted this boot at about 152 s. The guard exited without
+requesting rollback. The temporary hooks, helper, token and candidate file
+were removed; the trial symbol remained in memory. At 244 s the retained
+kernel log showed activation but no repoll attempt, MCU timeout or warning.
+The [queue and memory settings](E80-FAULT.md#memory-headroom-on-the-inspected-128-mib-e80)
+survived the reboot. The next boot is expected to use stock; it was not
+induced for this test. This verifies startup, not recovery from the original
+stall or sustained reliability.

@@ -133,7 +133,7 @@ source retains only the latest correctly formatted diagnostic within 120 s
 when there is also a recent timeout. Check its timestamp and sequence; it
 need not correspond to the most recent timeout. Do not hot-swap modules.
 
-## Completed RX repoll (standalone, not installed)
+## Completed RX repoll (standalone, one boot)
 
 [Patch 107](../patches/experimental/107-mt7663-repoll-rx.patch) tests one
 specific possibility: DMA finished an RX descriptor but its normal NAPI
@@ -158,7 +158,8 @@ recovered. This cannot restart a dead MCU or DMA engine.
 
 See the [build and boot checks](../tools/e80-rx107/) for the exact scope of
 verification and the [passive recorder](E80-FAULT.md) for the event format.
-No live driver replacement or reboot was performed for 107.
+The [physical trial](VALIDATION.md#one-physical-boot) used a normal reboot,
+not hot replacement. Acceptance did not make the driver permanent.
 
 ## RX teardown follow-up (not a fix for the original stall)
 

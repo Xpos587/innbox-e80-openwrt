@@ -1,13 +1,14 @@
 # E80 RX107: one-boot MT7663 experiment
 
-**Built and tested offline on 20 December 2026. Not installed or armed.**
+**One [physical boot](../../docs/VALIDATION.md#one-physical-boot) accepted on
+20 December 2026. No persistent driver change or remaining boot hooks.**
 This is not an OpenWrt package, firmware image or unattended recovery service.
 It targets one known build. Do not replace a running Wi-Fi stack: removing
 its stock modules [already produced kernel warnings](../../docs/MT7663-STALL.md#reversible-ram-trial-18-december).
 
 [Patch 107](../../patches/experimental/107-mt7663-repoll-rx.patch) asks the
 existing poller to process a completed, apparently idle RX descriptor. See
-[scope and limitations](../../docs/MT7663-STALL.md#completed-rx-repoll-standalone-not-installed).
+[scope and limitations](../../docs/MT7663-STALL.md#completed-rx-repoll-standalone-one-boot).
 It does not depend on patches 104–106. The separate 106 build is diagnostic
 only; do not combine it with 107 for this comparison.
 

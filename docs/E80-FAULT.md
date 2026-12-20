@@ -33,7 +33,7 @@ health from an absent event. No flash heartbeat is used.
   spanning 20 s while TX changed, mostly **before** the first timeout. That
   short trace alone would not trigger rxflat. The first timeout still saves
   its own report if sampled; no pre-timeout queue trace is collected.
-* repoll: the latest valid [107](MT7663-STALL.md#completed-rx-repoll-standalone-not-installed)
+* repoll: the latest valid [107](MT7663-STALL.md#completed-rx-repoll-standalone-one-boot)
   attempt in the last 120 s, even without an MCU timeout. The field is
   `repoll=uptime:ring:tail:scheduled` (0 main, 1 MCU; tail 0–511). A final
   1 means NAPI accepted the request, not that RX resumed. A final 0 means
@@ -109,11 +109,15 @@ Five seconds later count was 832 and MemAvailable rose from 11,096 to
 20,988 KiB. The detached guard restored the default 0 and the original
 bounds; the setting was then applied and saved. No forced cache eviction,
 network restart or traffic stress was used. This redistributes free pages,
-not a measurement of leaked memory or proof of an OOM cure. The trial did
-not test boot or sustained load. To revert, remove the dedicated file and
+not a measurement of leaked memory or proof of an OOM cure. It was not a
+stress test. To revert, remove the dedicated file and
 restore vm.percpu_pagelist_high_fraction to 0; do not lower min_free_kbytes.
 
 After reapplying the limit, 61 retained readings in `/var/run/e80-memory/history.log`
 spanned uptime 45,356.33–48,995.28 s. MemAvailable was 21,756–22,076 KiB in
 those samples. A later reading at 49,491 s was 20,408 KiB. These are sampled
 values, not a minimum for the whole boot or a guarantee under load.
+
+At uptime 244 s after the [subsequent reboot](VALIDATION.md#one-physical-boot),
+the fraction was still 32 and min_free_kbytes was 16,384. The router reported
+stock mq with 256 fq_codel leaves of 1024 flows and no AQM attempt pointer.
