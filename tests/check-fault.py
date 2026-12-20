@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parents[1] / 'runtime'
 source = (root/'usr/libexec/e80-fault').read_text()
 hook = (root/'etc/hotplug.d/iface/95-e80-aqm').read_text()
 source = re.sub(r'(?<![a-z])/(?=sys/|proc/|tmp/|var/run/|overlay/log/)', './', source)
-assert not any(token in source for token in ('reboot', 'ubus', 'uci ', 'ifdown', 'iw ', 'debugfs'))
+assert not any(token in source for token in ('reboot', 'ubus', 'uci ', 'ifdown', 'iw ', 'ieee80211', '/dev/mem'))
 
 
 def put(name, value):
@@ -19,7 +19,7 @@ def put(name, value):
     path.write_text(str(value)+'\n')
 
 
-def run(count=12, free=8192):
+def run(count=12, free=8192, extra=':'):
     put('watch', f'i=0; count={count}; space={free}\n'+r'''
 dmesg() { cat ring; }
 df() { echo "ubi 20000 1000 $space 5% /overlay"; }
@@ -28,6 +28,7 @@ sleep() {
     i=$((i+1)); [ "$i" -lt "$count" ] || return 1
     echo "$((500+i*15)).00 0" > proc/uptime
     echo "wan: 123 12345678 0 0 0 0 0 0 111 $((23456789+i*12)) 0 0" > proc/net/dev
+    '''+extra+r'''
 }
 '''+source)
     put('proc/uptime', '500.00 0')
@@ -83,6 +84,22 @@ with TemporaryDirectory() as tmp:
     assert 'boot=first' in (disk/'oom.prev').read_text()
     assert 'boot=boot3' in (disk/'oom').read_text()
     print('PASS thresholds, 10 event classes, history cap, duplicate, space, upgrade, rotation')
+
+    qd = 'sys/kernel/debug/econet_eth/qdma0/interrupts'
+    assert not (ram/'rx.log').exists()
+    put(qd, '54 0 0 3 RX 0 NO_DSCP')
+    run(45, extra=f'''
+    echo "eth0: 1 2 0 $((i*5)) 0 0 0 0 3 4 0 0" >> proc/net/dev
+    echo "$((54+i)) 0 0 3 RX 0 NO_DSCP" > {qd}
+    case $i in
+        37) echo "1 0 0 3 TX 0 NO_DSCP" > {qd};;
+        39) echo "1 0 0 3 RX 0 NO_DSCP" > {qd};;
+        41) echo 900.0 > proc/uptime;;
+    esac''')
+    rows = (ram/'rx.log').read_text().splitlines()
+    assert len(rows) == 32 and rows[-1].startswith('up=1160 dt=15 rx_drop_delta=5 no_dscp_delta=1 ')
+    assert not any(row.startswith(f'up={t} ') for t in (1055,1070,1085,900,1130) for row in rows)
+    print('PASS paired QDMA counters, malformed, reset, time gaps and ring bound')
 
     put('hook',hook.replace('/var/run/', './var/run/').replace('/usr/bin/setsid /usr/libexec/e80-aqm start', 'echo launched >> launches').replace('>/dev/null 2>&1 &','').replace('>./var/run/e80-aqm-start.log 2>&1 &',''))
     def notify(action='ifup', iface='wan'):

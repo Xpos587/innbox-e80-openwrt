@@ -1,0 +1,17 @@
+Do not enter RX processing on a TX-only NAPI poll. Even when the packet
+loop does no work, a pending refill can call page_pool_dev_alloc_frag().
+Apply after econet-eth 100-110. TX completions have a separate poller.
+
+--- a/econet_qdma.c
++++ b/econet_qdma.c
+@@ -352,6 +352,10 @@ static int en75_qdma_rx_napi_poll(struct napi_struct *napi, int budget)
+ 	struct en75_qdma *qdma = q->qdma;
+ 	int cur, done = 0;
+ 
++	/* A TX-only poll must not touch the RX page pool, even for refill. */
++	if (!budget)
++		return 0;
++
+ 	do {
+ 		cur = en75_qdma_rx_process(q, budget - done);
+ 		done += cur;

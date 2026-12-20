@@ -37,6 +37,31 @@ Synthetic BusyBox coverage: `uv run --offline --no-project tests/check-fault.py`
 from the checkout. A native RAM fixture also exercised a fake timeout and
 manual capture. Neither a physical power cut nor recovery was tested.
 
+## RX observations and driver check
+
+The recorder reads only the cached interrupt table for QDMA0, not descriptor
+or register dumps. In [econet_eth 3ba0abe](https://github.com/cjdelisle/econet_eth/tree/3ba0abe30cfa0dc1e76e41218140bc061be131fb)
+see en75_irq_handler and en75_qdma_interrupts. Bit 3 counts RX chain 0
+NO_DSCP interrupt observations, not lost packets. GDM1 en75_update_hw_stats
+combines error, flow-control, rate-control and overflow drops. These totals
+cannot be subtracted from each other. The last 32 changed intervals are in
+RAM only at `/var/run/e80-fault/rx.log`. No file until a change. The two
+reads are sequential, not atomic. Missing values, resets and gaps longer
+than 30 seconds break continuity. The history also reports SUnreclaim and
+AnonPages in KiB. None of these counters alone triggers a flash write.
+
+[Experimental patch 111](../patches/experimental/111-econet-rx-zero-budget.patch)
+is **not installed**. Apply only after Ethernet patches 100–110. Linux 6.18
+Documentation/networking/napi.rst forbids page-pool access with budget zero.
+A pending refill can reach the allocator even when the packet loop is skipped.
+Run `uv run --offline --no-project tests/check-rx-budget.py /absolute/path/to/econet-eth`
+from the checkout against the pre-111 tree. The fixture uses the real poll
+and process functions but mocks the allocator and hardware. Both modules
+built for big-endian MIPS32r2 against 6.18.60 with the same missing
+MODULE_DESCRIPTION warning. The inspected build lacks CONFIG_NETPOLL, so
+its explicit zero-budget call in net/core/netpoll.c is not a demonstrated
+path on this router. This is not a diagnosis of the outage or RX drops.
+
 ## Ethernet queue setup
 
 On the inspected boot the AQM helper reached leaf 200 and rolled back to

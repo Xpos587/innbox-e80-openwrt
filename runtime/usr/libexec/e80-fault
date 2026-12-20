@@ -21,7 +21,18 @@ sample() {
 	ct=$(cat /proc/sys/net/netfilter/nf_conntrack_count) || ct=0
 	limit=$(cat /proc/sys/net/netfilter/nf_conntrack_max) || limit=0
 	taint=$(cat /proc/sys/kernel/tainted) || taint=0
+	# This debugfs file formats cached IRQ counters, not live MMIO.
+	qd=/sys/kernel/debug/econet_eth/qdma0/interrupts
+	[ -r "$qd" ] || qd=/dev/null
 	stats=$(awk '
+	FILENAME==ARGV[6] {
+		if (NF==7 && $1~/^[0-9]+$/ && $2==0 && $3==0 && $4==3 &&
+		    $5=="RX" && $6==0 && $7=="NO_DSCP") {nd=$1; hits++}
+		next
+	}
+	$1=="eth0:" && $5~/^[0-9]+$/ {drops=$5; eth++}
+	$1=="SUnreclaim:" {slab=$2}
+	$1=="AnonPages:" {anon=$2}
 	$1=="MemAvailable:" {mem=$2}
 	$1=="oom_kill" {oom=$2}
 	$1=="pppoe-wan" && $2=="00000000" {route=1}
@@ -30,9 +41,12 @@ sample() {
 	$1~/^(eth0|wan|pppoe-wan|phy[01]-ap0):$/ {
 		dev=dev " " $1 $2 "/" $3 "/" $4 "/" $5 "/" $10 "/" $11 "/" $12 "/" $13
 	}
-	END {if(mem=="" || oom=="") exit 1; print mem,oom,route+0,sprintf("%.0f",rx),sprintf("%.0f",tx),"irq=" irq dev}' \
-		/proc/meminfo /proc/vmstat /proc/net/route /proc/interrupts /proc/net/dev) || return 1
-	read -r mem oom route rx tx counters <<EOF
+	END {if(mem=="" || oom=="") exit 1
+	     print mem,oom,route+0,sprintf("%.0f",rx),sprintf("%.0f",tx),
+	           (eth==1 ? sprintf("%.0f",drops) : "?"),(hits==1 ? sprintf("%.0f",nd) : "?"),
+	           "slab_unreclaim=" slab " anon=" anon " irq=" irq dev}' \
+		/proc/meminfo /proc/vmstat /proc/net/route /proc/interrupts /proc/net/dev "$qd") || return 1
+	read -r mem oom route rx tx drops nd counters <<EOF
 $stats
 EOF
 	mcu=$(dmesg | awk -v now="$now" '
@@ -40,7 +54,7 @@ EOF
 		sub(/^\[ */, ""); if ($1+0 >= now-120) n++
 	} END {print n+0}') || return 1
 	stall=0; [ ! -s /var/run/e80-stall.last ] || stall=1
-	line="up=$now mem_kib=$mem oom=$oom route=$route carrier=$carrier changes=$changes ap=$ap0/$ap1 mcu120=$mcu stall=$stall ct=$ct/$limit taint=$taint $counters"
+	line="up=$now mem_kib=$mem oom=$oom route=$route carrier=$carrier changes=$changes ap=$ap0/$ap1 mcu120=$mcu stall=$stall ct=$ct/$limit taint=$taint no_dscp=$nd $counters"
 }
 
 save() {
@@ -70,10 +84,22 @@ case ${1:-} in
 esac
 mkdir -p "$ram" || exit 1
 wan=0; wifi=0; low=0; silent=0; last_rx=-1; last_tx=0
+prev_drops=?; prev_nd=?; prev_up=0
 while :; do
 	sample || exit 1
 	printf '%s\n' "$line" >> "$ram/history" || exit 1
 	tail -n 8 "$ram/history" > "$ram/next" && mv -f "$ram/next" "$ram/history" || exit 1
+	# Keep only the latest 32 changed intervals. Never bridge missing data,
+	# counter reset, restart or a long gap. These are not fault triggers.
+	if [ "$drops" != '?' ] && [ "$prev_drops" != '?' ] && [ "$nd" != '?' ] && [ "$prev_nd" != '?' ] &&
+	   [ "$now" -gt "$prev_up" ] && [ $((now-prev_up)) -le 30 ] &&
+	   [ "$drops" -ge "$prev_drops" ] && [ "$nd" -ge "$prev_nd" ] &&
+	   { [ "$drops" != "$prev_drops" ] || [ "$nd" != "$prev_nd" ]; }; then
+		printf 'up=%s dt=%s rx_drop_delta=%s no_dscp_delta=%s mem_kib=%s ct=%s\n' \
+			"$now" "$((now-prev_up))" "$((drops-prev_drops))" "$((nd-prev_nd))" "$mem" "$ct" >> "$ram/rx.log"
+		tail -n 32 "$ram/rx.log" > "$ram/rx.next" && mv -f "$ram/rx.next" "$ram/rx.log"
+	fi
+	prev_drops=$drops; prev_nd=$nd; prev_up=$now
 	[ "$mcu" -eq 0 ] || save timeout
 	[ "$mcu" -lt 4 ] || save burst
 	[ "$stall" -eq 0 ] || save stalled
