@@ -1,8 +1,12 @@
 #!/bin/sh
 [ "${ACTION:-}" = ifup ] && [ "${INTERFACE:-}" = wan ] || exit 0
+# Ethernet queue replacement is a maintenance experiment, not a boot default.
+[ -f /var/run/e80-aqm.allow-once ] && [ ! -L /var/run/e80-aqm.allow-once ] || exit 0
+[ "$(cat /var/run/e80-aqm.allow-once)" = replace-queues ] || exit 0
 # Never cycle the root qdisc on a WAN reconnect after an attempt this boot.
 # The helper publishes .current before touching queues, even on rollback.
 [ ! -e /var/run/e80-aqm.current ] || exit 0
 # Serialize hotplug notifications before the helper publishes its pointer.
 mkdir /var/run/e80-aqm.ifup-once 2>/dev/null || exit 0
+rm /var/run/e80-aqm.allow-once || exit 0
 /usr/bin/setsid /usr/libexec/e80-aqm start </dev/null >/var/run/e80-aqm-start.log 2>&1 &

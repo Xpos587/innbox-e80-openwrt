@@ -135,6 +135,11 @@ with TemporaryDirectory() as tmp:
     def notify(action='ifup', iface='wan'):
         subprocess.run(['busybox','sh','hook'],cwd=base,check=True,
                        env={'ACTION':action,'INTERFACE':iface,'PATH':'/usr/bin:/bin'})
+    notify(); notify()
+    put('var/run/e80-aqm.allow-once','no')
+    notify()
+    assert not (base/'launches').exists()
+    put('var/run/e80-aqm.allow-once','replace-queues')
     notify('ifdown'); notify(iface='lan')
     put('var/run/e80-aqm.current','attempt')
     notify()
@@ -142,4 +147,5 @@ with TemporaryDirectory() as tmp:
     (base/'var/run/e80-aqm.current').unlink()
     notify(); notify()
     assert (base/'launches').read_text()=='launched\n'
-    print('PASS WAN-only, previous attempt inhibited, one launch per boot')
+    assert not (base/'var/run/e80-aqm.allow-once').exists()
+    print('PASS stock queues by default, explicit RAM opt-in, WAN-only, one attempt')

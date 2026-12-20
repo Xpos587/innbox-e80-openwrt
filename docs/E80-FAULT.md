@@ -78,8 +78,25 @@ On the inspected boot the AQM helper reached leaf 200 and rolled back to
 stock mq with 256 fq_codel leaves of 1024 flows. No failed predicate was
 logged; this is not evidence of the cause of an earlier outage. Previously
 an ifup could retry the whole operation on every WAN reconnect. The
-[hook](../runtime/etc/hotplug.d/iface/95-e80-aqm) now skips an existing
-attempt pointer and reserves one automatic launch per boot in RAM. This
-preserves the original first attempt and its safety checks. After a failed
-attempt stock queues use more flow-table memory than the tuned layout.
-The hook never forces a live retry; manual invocation is a separate action.
+[hook](../runtime/etc/hotplug.d/iface/95-e80-aqm) now leaves the stock
+queues intact on boot and reconnect. A single maintenance attempt requires
+an explicit RAM-only opt-in; a previous attempt pointer still blocks it.
+This removes the boot dependency on a particular Wi-Fi peer answering ping.
+Direct manual execution of the old helper is not protected by this hook.
+
+## Memory headroom on the inspected 128 MiB E80
+
+The [PCP limit](../runtime/etc/sysctl.d/90-e80-pcp.conf) targets this board,
+not a general OpenWrt default. Linux 6.18.60 mm/page_alloc.c:6018–6062,
+6135–6146 uses the zone low watermark for the default per-CPU free-page
+cache minimum and managed pages divided by eight for its maximum. With one
+CPU online, 29,647 managed normal pages and OpenWrt's 16 MiB minimum reserve,
+zoneinfo reported high_min=5120, high_max=3705 and count=3371. Setting the
+fraction to 32 made both limits 926, retaining batch=7 and the same reserve.
+Five seconds later count was 832 and MemAvailable rose from 11,096 to
+20,988 KiB. The detached guard restored the default 0 and the original
+bounds; the setting was then applied and saved. No forced cache eviction,
+network restart or traffic stress was used. This redistributes free pages,
+not a measurement of leaked memory or proof of an OOM cure. The trial did
+not test boot or sustained load. To revert, remove the dedicated file and
+restore vm.percpu_pagelist_high_fraction to 0; do not lower min_free_kbytes.
