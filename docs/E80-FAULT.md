@@ -23,6 +23,11 @@ health from an absent event. No flash heartbeat is used.
 
 * timeout / burst: one / four matching MCU timeouts in the last 120 s;
   stalled: a report from the stricter e80-stall detector.
+  The updated source records the most recent eight-digit MCU command as
+  `mcu_last=uptime:command`. With the warning bit set, `warn_site` can retain
+  the first matching kernel function and offset in the last 120 s, without
+  copying the raw warning or PID. It can be unrelated to the timeout. Older
+  reports cannot be used to reconstruct these fields.
 * After an MCU timeout, read only cached mt76 debugfs queue indices on the
   expected MT7663 PCI device. rx_rings records ifindex and both head/tail
   pairs; tx2 records queued/head/tail. Save rxflat after at least two recent

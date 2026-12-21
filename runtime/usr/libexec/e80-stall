@@ -7,6 +7,7 @@ pci=/sys/bus/pci/devices/0001:01:00.0
 phy=/sys/kernel/debug/ieee80211/phy1/mt76
 net=/sys/class/net/phy1-ap0
 arm=/etc/e80-stall.once
+policy=/overlay/e80-stall
 
 # Require distinct, recent failures over time, not one batch or old ring data.
 burst() {
@@ -45,6 +46,46 @@ sample() {
 	     print idx":"count":"tx rx}' "$phy/xmit-queues" "$phy/rx-queues" "$net/statistics/rx_packets" "$net/ifindex"
 }
 
+# Separate opt-in. Once a recovery is reserved, later boots must have run
+# for 12 hours. Never trust wall time or clear the persistent brake on boot.
+recurring() {
+	[ ! -e "$arm" ] && [ ! -L "$arm" ] &&
+	[ ! -e /overlay/e80-rx107/once ] && [ ! -e /tmp/e80-rx107/exposing ] &&
+	[ ! -e /etc/e80-diagnostic.conf ] && [ ! -e /tmp/.failsafe ] &&
+	[ -d "$policy" ] && [ ! -L "$policy" ] && [ ! -L "$policy/allow" ] &&
+	[ -f "$policy/allow" ] &&
+	ls -ldn "$policy" "$policy/allow" | awk '
+		$3==0 && $4==0 && $1=="drwx------" {dir++}
+		$3==0 && $4==0 && $1=="-rw-------" && $2==1 {file++}
+		END {exit !(dir==1 && file==1)}' &&
+	printf 'confirmed-stall-reboot-12h\n' | cmp -s - "$policy/allow" &&
+	awk '$2=="/overlay" && $3=="ubifs" && $4~/^rw,/ {ok=1} END {exit !ok}' /proc/mounts
+}
+
+budget() {
+	[ ! -L "$policy/last" ] &&
+	{ [ ! -e "$policy/last" ] || { [ -f "$policy/last" ] && [ "$now" -ge 43200 ]; }; }
+}
+
+safe() {
+	[ ! -e /var/run/e80mon-recovery ] && [ ! -e /tmp/sysupgrade ] &&
+	[ ! -e /tmp/.sysupgrade ] && command -v pidof >/dev/null || return 1
+	for proc in sysupgrade upgraded mtd nandwrite e80mon-watchdog; do
+		pidof "$proc" >/dev/null && return 1
+	done
+	changes=$(uci changes) && [ -z "$changes" ] || return 1
+	[ "$(uci -q get wireless.radio1.band)" = 5g ] || return 1
+	radio=$(uci -q show wireless.radio1) || return 1
+	case "$radio" in
+		*"wireless.radio1.disabled='0'"*) ;;
+		*wireless.radio1.disabled=*) return 1;;
+	esac
+	read -r current rest < /proc/uptime &&
+	[ "${current%.*}" -ge "$now" ] && [ "$((${current%.*}-now))" -le 10 ] &&
+	[ "$(dmesg | burst "$current")" = "$last" ] &&
+	check=$(sample) && [ "$check" = "$snap" ]
+}
+
 recover() {
 	# The ring may advance even when 5 GHz has no associated clients.
 	# Preserve IRQ counts as evidence, not as the gate: error IRQs still fire.
@@ -52,26 +93,31 @@ recover() {
 	logger -t e80-stall "MT7663 stalled: uptime=$now last_timeout=$last queues=$snap irq=$irq"
 	printf 'uptime=%s first_sample=%s last_timeout=%s queues=%s irq=%s\n' \
 		"$now" "$since" "$last" "$snap" "$irq" > /var/run/e80-stall.last || return 0
-	[ -f "$arm" ] && [ ! -L "$arm" ] && [ "$(cat "$arm")" = reboot-once ] || return 0
-	[ ! -e /var/run/e80mon-recovery ] && [ ! -e /tmp/sysupgrade ] || return 0
-	command -v pidof >/dev/null || return 0
-	for proc in sysupgrade upgraded mtd nandwrite e80mon-watchdog; do
-		pidof "$proc" >/dev/null && return 0
-	done
-	changes=$(uci changes) && [ -z "$changes" ] || return 0
-	[ "$(uci -q get wireless.radio1.band)" = 5g ] || return 0
-	radio=$(uci -q show wireless.radio1) || return 0
-	case "$radio" in
-		*"wireless.radio1.disabled='0'"*) ;;
-		*wireless.radio1.disabled=*) return 0;;
-	esac
-	check=$(sample) && [ "$check" = "$snap" ] || return 0
-	# Atomic consumption across concurrent instances and across reboots. No retry.
-	mkdir /var/run/e80-stall-fired || return 0
-	[ ! -d "$arm.used" ] && mv -f "$arm" "$arm.used" || return 0
-	cat /var/run/e80-stall.last > "$arm.used" || return 0
+	if [ -f "$arm" ] && [ ! -L "$arm" ] && [ "$(cat "$arm")" = reboot-once ]; then
+		mode=one-shot
+	elif recurring && budget; then
+		mode=limited
+	else
+		return 0
+	fi
+	safe || return 0
+	mkdir /var/run/e80-stall-fired 2>/dev/null || return 0
+	if [ "$mode" = one-shot ]; then
+		[ ! -d "$arm.used" ] && [ ! -L "$arm.used" ] && mv -f "$arm" "$arm.used" || return 0
+		cat /var/run/e80-stall.last > "$arm.used" || return 0
+	else
+		recurring && budget || return 0
+		file=$(mktemp "$policy/record.XXXXXX") || return 0
+		cat /var/run/e80-stall.last > "$file" && mv -fT "$file" "$policy/last" || {
+			rm -f "$file"; return 0
+		}
+	fi
 	sync || return 0
-	logger -t e80-stall 'one-shot consumed; requesting normal reboot'
+	safe || return 0
+	if [ "$mode" = limited ]; then
+		recurring && cmp -s /var/run/e80-stall.last "$policy/last" || return 0
+	fi
+	logger -t e80-stall "$mode: confirmed MT7663 stall; requesting normal reboot"
 	/sbin/reboot
 }
 
@@ -90,8 +136,15 @@ while sleep 30; do
 	fi
 	if [ "$prev" != "$snap" ] || [ "$last" -le "$seen" ] || [ $((now-tick)) -gt 50 ]; then
 		since=$now; reported=0
+	elif [ "$reported" = 1 ] && [ ! -d /var/run/e80-stall-fired ] && recurring && budget; then
+		# A long stall can outlive the cooldown. Start fresh after eligibility.
+		since=$now; reported=0
 	elif [ $((now-since)) -ge 90 ] && [ "$reported" = 0 ]; then
+		# After a temporary inhibit, require a whole new confirmation window.
 		recover; reported=1
+		if [ ! -d /var/run/e80-stall-fired ] && recurring && budget; then
+			prev=; continue
+		fi
 	fi
 	prev=$snap; seen=$last; tick=$now
 done

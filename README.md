@@ -21,9 +21,10 @@ available for other owners to inspect and build on.
 > **20 December:** the [stall detector](docs/MT7663-STALL.md) has consumed its
 > one-shot marker and is not armed. The board now keeps the stock Ethernet
 > queues on reconnect and [limits the per-CPU free-page cache](docs/E80-FAULT.md#memory-headroom-on-the-inspected-128-mib-e80).
-> The [MT7663 RX experiment](docs/VALIDATION.md#one-physical-boot) passed
-> initial checks on one boot. It is not persistent. The cause of the outages
-> remains unresolved.
+> **21 December:** the [stall recurred on the trial boot](docs/VALIDATION.md#21-december-stall-on-the-trial-boot).
+> The owner restarted the router manually. RX107 is not a fix. The separate
+> [limited reboot policy](docs/MT7663-STALL.md#limited-recovery-after-a-confirmed-stall)
+> is opt-in and does not repair the underlying radio fault.
 
 ## LuCI on the router
 

@@ -69,6 +69,17 @@ sample() {
 $stats
 EOF
 	result=$(dmesg | awk -v now="$now" '
+	/^\[ *[0-9]+\.[0-9]+\] WARNING: CPU: [0-9]+ PID: [0-9]+ at / {
+		sub(/^\[ */, ""); sub(/\]/, "", $1)
+		if ($1+0 >= now-120 && $1+0 < now+1 && length($1)<24 && !warn) {
+			# Never retain PID, addresses, task name or arbitrary warning text.
+			for (i=8; i<=NF; i++) {
+				if ($i ~ /^[A-Za-z_][A-Za-z0-9_.]*\+0x[[:xdigit:]]+\/0x[[:xdigit:]]+$/ && length($i)<=100) {
+					warn=$1 ":" $i; break
+				}
+			}
+		}
+	}
 	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: E80 RX repoll ring=[01] tail=[0-9]+ scheduled=[01]$/ {
 		sub(/^\[ */, ""); sub(/\]/, "", $1); sub(/^ring=/, "", $7)
 		sub(/^tail=/, "", $8); sub(/^scheduled=/, "", $9)
@@ -79,11 +90,16 @@ EOF
 		sub(/^\[ */, ""); if ($1+0 >= now-120 && length($0)<150) diag=$0
 	}
 	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: Message [[:xdigit:]]+ \(seq [0-9]+\) timeout$/ {
-		sub(/^\[ */, ""); if ($1+0 >= now-120) n++
-	} END {print n+0,(repoll=="" ? "-" : repoll),diag}') || return 1
-	read -r mcu repoll diag <<EOF
+		sub(/^\[ */, ""); sub(/\]/, "", $1)
+		if ($1+0 >= now-120 && $1+0 < now+1 && length($1)<24 && length($5)==8) {
+			n++; cmd=$1 ":" $5
+		}
+	} END {print n+0,(repoll=="" ? "-" : repoll),(warn=="" ? "-" : warn),(cmd=="" ? "-" : cmd),diag}') || return 1
+	read -r mcu repoll warn cmd diag <<EOF
 $result
 EOF
+	if [ "$warn" != - ] && [ $((taint & 512)) -ne 0 ]; then counters="$counters warn_site=$warn"; fi
+	if [ "$cmd" != - ]; then counters="$counters mcu_last=$cmd"; fi
 	if [ "$mcu" -gt 0 ] && [ -n "$diag" ]; then counters="$counters diag=[$diag"; fi
 	if [ "$repoll" != - ]; then counters="$counters repoll=$repoll"; fi
 	stall=0; [ ! -s /var/run/e80-stall.last ] || stall=1

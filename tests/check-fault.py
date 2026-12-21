@@ -62,7 +62,11 @@ with TemporaryDirectory() as tmp:
     put('sys/class/net/phy1-ap0/operstate','down')
     run(2)
     assert not disk.exists()
-    put('ring','\n'.join(msg.format(t) for t in range(420,501,20)))
+    site = '__ieee80211_stop_tx_ba_session+0x284/0x2a4'
+    warning = '[  498.555] WARNING: CPU: 0 PID: 123 at net/mac80211/agg-tx.c:399 ' + site + ' [mac80211] PRIVATE'
+    put('ring','\n'.join([*(msg.format(t) for t in range(420,501,20)),
+                          warning.replace('498', '200'), warning.replace('498','999'),
+                          warning.replace(site,'PRIVATE'), warning, msg.format(999)]))
     put('proc/vmstat','oom_kill 1')
     put('proc/meminfo','MemAvailable: 5000 kB')
     put('proc/sys/kernel/tainted',4608)
@@ -73,6 +77,10 @@ with TemporaryDirectory() as tmp:
     assert {f.name for f in disk.iterdir()} == expected, expected ^ {f.name for f in disk.iterdir()}
     assert len((ram/'history').read_text().splitlines()) == 8
     assert 'irq=456' in (disk/'timeout').read_text()
+    saved = (disk/'warning').read_text()
+    assert 'warn_site=498.555:' + site in saved and 'PRIVATE' not in saved and 'PID:' not in saved
+    assert 'mcu_last=500.123456:000049ed' in saved and 'mcu120=5 ' in saved
+    print('PASS bounded warning site and command ID without raw task or warning text')
     assert 'uptime=545' in (disk/'silent').read_text()
     for i, space in enumerate([8192,100,8192,8192]):
         ram.rename(base/f'old{i}')

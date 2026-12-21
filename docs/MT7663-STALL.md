@@ -53,6 +53,27 @@ triggered the mock once; no real reboot was induced by this test. The live
 board check used a synthetic TX row and real RX counters to validate BusyBox
 parsing. No private captures are included.
 
+## Limited recovery after a confirmed stall
+
+The [21 December failure](VALIDATION.md#21-december-stall-on-the-trial-boot)
+was detected but only reported. A spent one-shot is never an opt-in. The new
+mode requires a separate root-owned 0700 directory at `/overlay/e80-stall`
+and a root-owned 0600 regular file named `allow` containing exactly
+`confirmed-stall-reboot-12h` and a newline. Neither is shipped. Remove
+`allow` to disable this mode. Do not combine it with one-shot recovery.
+
+This requests a normal **whole-router reboot**, interrupting both bands,
+Ethernet and PPP. It uses the same strict confirmation, not a timer, ping
+failure, single warning or an RX plateau alone. Before requesting reboot it
+reserves one attempt in RAM, saves the queue evidence as `last` on UBIFS,
+syncs and rechecks the policy, maintenance, timeout and traffic state.
+A reservation is not proof of a reboot. Do not remove `last`: its presence
+inhibits another attempt until at least 12 hours of uptime on a later boot.
+The first reservation is subject to the normal ten-minute startup exclusion.
+No forced reboot or retry after reservation. A hard lock, hung shutdown,
+changing queues or missing evidence can still prevent recovery. Stop the
+service before maintenance; checks cannot eliminate all races.
+
 ## Driver experiment
 
 The [standalone patch](../patches/experimental/104-mt76-e80-recheck-mcu-irq.patch)

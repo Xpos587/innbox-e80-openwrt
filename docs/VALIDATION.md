@@ -66,3 +66,25 @@ The [queue and memory settings](E80-FAULT.md#memory-headroom-on-the-inspected-12
 survived the reboot. The next boot is expected to use stock; it was not
 induced for this test. This verifies startup, not recovery from the original
 stall or sustained reliability.
+
+## 21 December: stall on the trial boot
+
+**107 did not prevent recurrence.** Five retained reports matched the trial
+boot ID. At uptime 93,657 s the recorder saw its first MCU timeout. The
+5 GHz RX packet count stayed unchanged across the retained samples from
+93,642 to 94,173 s, with gaps. The TX queue and RX indices changed during
+that period. By 93,718 s the burst and RX plateau had triggered. The kernel
+warning bit appeared at 94,021 s. At 94,173 s the recorder saw the detector's
+stall report. Both APs still reported up. WAN carrier and route were present;
+no OOM kill was recorded. These are not end-to-end connectivity tests.
+
+The owner later power-cycled the board. The new boot had the stock driver.
+The old recorder did not retain the warning site or repoll attempts. Queue
+changes alone do not establish which firmware recovery stages ran, whether
+107 fired or what triggered the stall. Do not promote 107 to a default.
+
+The updated BusyBox fixture uses the final observed queue and packet counts
+with **synthetic** timeout timestamps. The optional limited policy requested
+one mock reboot, not a real one. Tests also cover the next boot, cooldown,
+maintenance, revocation, storage failures and progress during sync. See the
+[recovery contract](MT7663-STALL.md#limited-recovery-after-a-confirmed-stall).
