@@ -43,13 +43,24 @@ def run(case, trace, start=1000):
             put(phy+'/rx-queues', '0 | 511 | X | 1 |\n1 | 511 | 511 | 0 |')
         (base / 'var/run').mkdir(parents=True)
         put('proc/interrupts', '11: 1123 MSI mt7615e')
-        limited = case.startswith('limited')
+        adaptive = case.startswith('rx-')
+        limited = case.startswith('limited') or adaptive
         if limited:
             put('proc/mounts', 'ubi /overlay ubifs rw,noatime 0 0')
             put('overlay/e80-stall/allow', 'confirmed-stall-reboot-12h')
             policy = base / 'overlay/e80-stall'
             policy.chmod(0o700)
             (policy/'allow').chmod(0o600)
+            if adaptive:
+                if case != 'rx-old': put('overlay/e80-stall/allow', 'confirmed-stall-rx-4h-12h')
+                previous = 21977 if case in ('rx-brake','rx-after') else 66506
+                put('overlay/e80-stall/last', f'uptime={previous} first_sample={previous-90} last_timeout={previous-11} queues=10:16636858:360:284:436:3:4:193:194 irq=5991536')
+                if case == 'rx-corrupt': put('overlay/e80-stall/last','broken')
+                put(net+'/statistics/rx_packets', '0' if case == 'rx-unused' else '11725731')
+                put(phy+'/xmit-queues','2 | 0 | 0 | 0 |')
+                if case == 'rx-range': put(phy+'/rx-queues','0 | 511 | 512 | 1 |\n1 | 511 | 511 | 0 |')
+                if case == 'rx-malformed': put(phy+'/xmit-queues','2 | 0 | 1 | 0 |')
+                if case == 'rx-duplicate': put(phy+'/xmit-queues','2 | 0 | 0 | 0 |\n2 | 2 | 2 | 0 |')
             if case in ('limited-early','limited-again','limited-cross'): put('overlay/e80-stall/last', 'reserved')
             if case == 'limited-bad': put('overlay/e80-stall/allow', 'wrong')
             if case == 'limited-mode': (policy/'allow').chmod(0o644)
@@ -80,6 +91,9 @@ sync() {
     echo sync >> syncs
     case "$scenario" in
         limited-sync) return 1;;
+        rx-txrace) echo '2 | 1 | 1 | 0 |' > sys/kernel/debug/ieee80211/phy1/mt76/xmit-queues;;
+        rx-late) echo 11725732 > sys/class/net/phy1-ap0/statistics/rx_packets;;
+        rx-revoke) echo confirmed-stall-reboot-12h > overlay/e80-stall/allow;;
         limited-race) echo 888 > sys/class/net/phy1-ap0/statistics/rx_packets;;
         limited-disarm) rm overlay/e80-stall/allow;;
         limited-upgrade) touch tmp/sysupgrade;;
@@ -96,13 +110,19 @@ uci() {
 dmesg() { awk -v end="$clock" 'substr($1,2)+0<=end' trace; }
 sleep() {
     limit=6; if [ "$scenario" = limited-cross ]; then limit=10; fi
+    case "$scenario" in rx-*) limit=8;; idle) limit=9;; esac
     i=$((i+1)); [ "$i" -le "$limit" ] || return 1
     clock=$((clock+30)); echo "$clock.50 0" > proc/uptime
     case "$scenario" in limited|limited-first|limited-again|limited-cross)
         echo '2 | 19 | 19 | 0 |' > sys/kernel/debug/ieee80211/phy1/mt76/xmit-queues
         printf '0 | 511 | 1 | 2 |\\n1 | 511 | 511 | 0 |\\n' > sys/kernel/debug/ieee80211/phy1/mt76/rx-queues
         echo 41499442 > sys/class/net/phy1-ap0/statistics/rx_packets
-    ;; esac
+    ;;
+    rx-drain) echo "2 | $((200-i)) | 200 | $i |" > sys/kernel/debug/ieee80211/phy1/mt76/xmit-queues;;
+    rx-traffic) echo "$i" > sys/class/net/phy1-ap0/statistics/rx_packets;;
+    rx-ring) if [ "$i" = 5 ]; then printf '0 | 511 | 1 | 2 |\\n1 | 511 | 511 | 0 |\\n' > sys/kernel/debug/ieee80211/phy1/mt76/rx-queues; fi;;
+    rx-gap) if [ "$i" = 5 ]; then clock=$((clock+45)); echo "$clock.50 0" > proc/uptime; fi;;
+    esac
     if [ "$scenario" = progress ]; then echo "$i" > sys/class/net/phy1-ap0/statistics/rx_packets; fi
     if [ "$scenario" = drain ]; then echo "2 | 147 | 147 | $i |" > sys/kernel/debug/ieee80211/phy1/mt76/xmit-queues; fi
 }
@@ -112,7 +132,20 @@ i=0
         def invoke():
             subprocess.run(shell+['watch', '--watch'], cwd=base, check=True, timeout=5)
         invoke()
-        if limited:
+        if adaptive:
+            if case in ('rx-zero','rx-drain','rx-after','rx-boundary','rx-txrace'):
+                assert (base/'actions').read_text() == 'reboot\n'
+                assert 'reason=rx' in (base/'events').read_text()
+                assert f'uptime={start+180} first_sample={start}' in (policy/'last').read_text()
+                assert (base/'syncs').read_text() == 'sync\n'
+                if case == 'rx-zero':
+                    # Restart at the same six-hour uptime with the actual new reservation.
+                    (base/'var/run/e80-stall-fired').rmdir()
+                    invoke()
+                    assert (base/'actions').read_text() == 'reboot\n'
+            else:
+                assert not (base/'actions').exists(), case
+        elif limited:
             assert (base/'events').exists()
             if case in ('limited', 'limited-first', 'limited-again', 'limited-cross'):
                 assert (base/'actions').read_text() == 'reboot\n'
@@ -165,5 +198,12 @@ for case in ('limited', 'limited-bad', 'limited-mode', 'limited-link', 'limited-
     start = {'limited-early': 43000, 'limited-first': 1000, 'limited-again': 43200,
              'limited-cross': 43050}.get(case, 94067)
     run(case, '\n'.join(log(t) for t in range(start-100, start+310, 20)), start)
+# Dec 22: replay the observed empty queue and fixed RX indices with a
+# synthetic continuous series (the recorder had a gap, not a full dmesg).
+for name in ('zero','drain','traffic','ring','gap','brake','after','boundary','early',
+             'corrupt','old','unused','malformed','duplicate','late','revoke','quiet','range','txrace'):
+    start = {'after': 43200, 'boundary': 14400, 'early': 14100}.get(name, 21992)
+    stop = start + (70 if name == 'quiet' else 300)
+    run('rx-'+name, '\n'.join(log(t) for t in range(start-100, stop, 20)), start)
 if len(sys.argv) == 3:
     run('replay', Path(sys.argv[1]).read_text(), int(sys.argv[2]))

@@ -30,15 +30,21 @@ target() {
 }
 
 # Read cached queue indices only when there is already a timeout burst.
-# Progress on either RX ring, the data queue or the netdev cancels confirmation.
+# Always require a valid queue 2, even if its backlog has drained to zero.
 sample() {
 	target || return 1
 	awk 'FILENAME==ARGV[1] || FILENAME==ARGV[2] {
 		if ($1=="queue") next
 		if (NF!=8 || $2!="|" || $4!="|" || $6!="|" || $8!="|" ||
 		    $1!~/^[0-9]+$/ || $3!~/^[0-9]+$/ || $5!~/^[0-9]+$/ || $7!~/^[0-9]+$/) bad=1
-		if (FILENAME==ARGV[1] && $1==2 && $3+0>0) {tx=$3":"$5":"$7; a++}
-		if (FILENAME==ARGV[2] && $1~/^[01]$/) {rx=rx":"$5":"$7; b[$1]++}
+		if (FILENAME==ARGV[1] && $1==2) {
+			if ($3+0>512 || $5+0>=512 || $7+0>=512 || (!$3 && $5!=$7)) bad=1
+			tx=$3":"$5":"$7; a++
+		}
+		if (FILENAME==ARGV[2] && $1~/^[01]$/) {
+			if ($3+0>511 || $5+0>=512 || $7+0>=512) bad=1
+			rx=rx":"$5":"$7; b[$1]++
+		}
 	}
 	FILENAME==ARGV[3] && $1~/^[0-9]+$/ {count=$1; c++}
 	FILENAME==ARGV[4] && $1~/^[0-9]+$/ {idx=$1; d++}
@@ -46,8 +52,11 @@ sample() {
 	     print idx":"count":"tx rx}' "$phy/xmit-queues" "$phy/rx-queues" "$net/statistics/rx_packets" "$net/ifindex"
 }
 
-# Separate opt-in. Once a recovery is reserved, later boots must have run
-# for 12 hours. Never trust wall time or clear the persistent brake on boot.
+# The previous policy and one-shot never authorize RX-only recovery.
+adaptive() {
+	printf 'confirmed-stall-rx-4h-12h\n' | cmp -s - "$policy/allow"
+}
+
 recurring() {
 	[ ! -e "$arm" ] && [ ! -L "$arm" ] &&
 	[ ! -e /overlay/e80-rx107/once ] && [ ! -e /tmp/e80-rx107/exposing ] &&
@@ -58,13 +67,22 @@ recurring() {
 		$3==0 && $4==0 && $1=="drwx------" {dir++}
 		$3==0 && $4==0 && $1=="-rw-------" && $2==1 {file++}
 		END {exit !(dir==1 && file==1)}' &&
-	printf 'confirmed-stall-reboot-12h\n' | cmp -s - "$policy/allow" &&
+	{ adaptive || printf 'confirmed-stall-reboot-12h\n' | cmp -s - "$policy/allow"; } &&
 	awk '$2=="/overlay" && $3=="ubifs" && $4~/^rw,/ {ok=1} END {exit !ok}' /proc/mounts
 }
 
 budget() {
-	[ ! -L "$policy/last" ] &&
-	{ [ ! -e "$policy/last" ] || { [ -f "$policy/last" ] && [ "$now" -ge 43200 ]; }; }
+	[ ! -L "$policy/last" ] || return 1
+	[ -e "$policy/last" ] || return 0
+	[ -f "$policy/last" ] || return 1
+	[ "$now" -ge 43200 ] && return 0
+	# One early recovery only after a long run. An early record cannot
+	# authorize another early recovery, even across a power cut or NTP jump.
+	[ "$now" -ge 14400 ] && adaptive &&
+	awk 'NR==1 && NF==5 && $1~/^uptime=[0-9]+$/ && $2~/^first_sample=[0-9]+$/ &&
+	     $3~/^last_timeout=[0-9]+$/ && $4~/^queues=[0-9:]+$/ && $5~/^irq=[0-9]*$/ {
+		ok=(substr($1,8)+0>=43200)
+	} END {exit !(NR==1 && ok)}' "$policy/last"
 }
 
 safe() {
@@ -83,30 +101,45 @@ safe() {
 	read -r current rest < /proc/uptime &&
 	[ "${current%.*}" -ge "$now" ] && [ "$((${current%.*}-now))" -le 10 ] &&
 	[ "$(dmesg | burst "$current")" = "$last" ] &&
-	check=$(sample) && [ "$check" = "$snap" ]
+	check=$(sample) || return 1
+	if [ "$reason" = both ]; then
+		[ "$check" = "$snap" ]
+	else
+		[ "$(rx_key "$check")" = "$rx" ]
+	fi
+}
+
+rx_key() {
+	# idx:packets:queued:head:tail:rx0_head:rx0_tail:rx1_head:rx1_tail
+	local IFS=:
+	set -- $1
+	[ "$#" = 9 ] && printf '%s\n' "$1:$2:$6:$7:$8:$9"
 }
 
 recover() {
+	if [ "$reason" = rx ]; then recurring && adaptive || return 0; fi
 	# The ring may advance even when 5 GHz has no associated clients.
 	# Preserve IRQ counts as evidence, not as the gate: error IRQs still fire.
 	irq=$(awk '$NF=="mt7615e" {print $2; exit}' /proc/interrupts)
-	logger -t e80-stall "MT7663 stalled: uptime=$now last_timeout=$last queues=$snap irq=$irq"
+	logger -t e80-stall "MT7663 stalled: reason=$reason uptime=$now last_timeout=$last queues=$snap irq=$irq"
 	printf 'uptime=%s first_sample=%s last_timeout=%s queues=%s irq=%s\n' \
 		"$now" "$since" "$last" "$snap" "$irq" > /var/run/e80-stall.last || return 0
-	if [ -f "$arm" ] && [ ! -L "$arm" ] && [ "$(cat "$arm")" = reboot-once ]; then
+	if [ "$reason" = both ] && [ -f "$arm" ] && [ ! -L "$arm" ] && [ "$(cat "$arm")" = reboot-once ]; then
 		mode=one-shot
 	elif recurring && budget; then
+		allow=$(cat "$policy/allow") || return 0
 		mode=limited
 	else
 		return 0
 	fi
 	safe || return 0
+	if [ "$reason" = rx ]; then adaptive || return 0; fi
 	mkdir /var/run/e80-stall-fired 2>/dev/null || return 0
 	if [ "$mode" = one-shot ]; then
 		[ ! -d "$arm.used" ] && [ ! -L "$arm.used" ] && mv -f "$arm" "$arm.used" || return 0
 		cat /var/run/e80-stall.last > "$arm.used" || return 0
 	else
-		recurring && budget || return 0
+		recurring && budget && [ "$(cat "$policy/allow")" = "$allow" ] || return 0
 		file=$(mktemp "$policy/record.XXXXXX") || return 0
 		cat /var/run/e80-stall.last > "$file" && mv -fT "$file" "$policy/last" || {
 			rm -f "$file"; return 0
@@ -115,7 +148,9 @@ recover() {
 	sync || return 0
 	safe || return 0
 	if [ "$mode" = limited ]; then
-		recurring && cmp -s /var/run/e80-stall.last "$policy/last" || return 0
+		recurring && [ "$(cat "$policy/allow")" = "$allow" ] &&
+		cmp -s /var/run/e80-stall.last "$policy/last" || return 0
+		if [ "$reason" = rx ]; then adaptive || return 0; fi
 	fi
 	logger -t e80-stall "$mode: confirmed MT7663 stall; requesting normal reboot"
 	/sbin/reboot
@@ -127,24 +162,34 @@ case "${1:-}" in
 	--watch) ;;
 	*) echo 'usage: e80-stall --check | --watch | --burst uptime' >&2; exit 2;;
 esac
-prev=; since=0; seen=0; reported=0; tick=0
+prev=; prev_rx=; since=0; rx_since=0; seen=0; reported=0; tick=0
 while sleep 30; do
 	read -r up rest < /proc/uptime || exit 1
 	now=${up%.*}
 	if [ "$now" -lt 600 ] || ! last=$(dmesg | burst "$up") || ! snap=$(sample); then
-		prev=; reported=0; continue
+		prev=; prev_rx=; reported=0; continue
 	fi
-	if [ "$prev" != "$snap" ] || [ "$last" -le "$seen" ] || [ $((now-tick)) -gt 50 ]; then
-		since=$now; reported=0
+	rx=$(rx_key "$snap") || exit 1
+	counts=${snap#*:}; packets=${counts%%:*}
+	tx=${counts#*:}; queued=${tx%%:*}
+	if [ "$prev_rx" != "$rx" ] || [ "$last" -le "$seen" ] ||
+	   [ $((now-tick)) -gt 50 ] || [ $((now-tick)) -lt 25 ]; then
+		rx_since=$now; since=$now; reported=0
 	elif [ "$reported" = 1 ] && [ ! -d /var/run/e80-stall-fired ] && recurring && budget; then
-		# A long stall can outlive the cooldown. Start fresh after eligibility.
-		since=$now; reported=0
-	elif [ $((now-since)) -ge 90 ] && [ "$reported" = 0 ]; then
-		# After a temporary inhibit, require a whole new confirmation window.
+		rx_since=$now; since=$now; reported=0
+	fi
+	[ "$prev" = "$snap" ] || since=$now
+	reason=
+	if [ "$queued" -gt 0 ] && [ $((now-since)) -ge 90 ]; then
+		reason=both
+	elif [ "$packets" -gt 0 ] && [ $((now-rx_since)) -ge 180 ] && recurring && adaptive; then
+		reason=rx; since=$rx_since
+	fi
+	if [ -n "$reason" ] && [ "$reported" = 0 ]; then
 		recover; reported=1
 		if [ ! -d /var/run/e80-stall-fired ] && recurring && budget; then
-			prev=; continue
+			prev=; prev_rx=; continue
 		fi
 	fi
-	prev=$snap; seen=$last; tick=$now
+	prev=$snap; prev_rx=$rx; seen=$last; tick=$now
 done

@@ -19,11 +19,11 @@ failure signal. The [procd service](../runtime/etc/init.d/e80-stall) polls
 kernel messages every 30 seconds after the first ten minutes of uptime.
 It requires four distinct matching events spanning at least 45 seconds in
 120 seconds, the latest no older than 35 seconds. Only then does it read
-cached queue indices. A nonempty TX queue 2, both RX rings, interface index
-and received packet count must remain unchanged for at least 90 seconds
-with fresh failures at every poll. Missing inputs or progress cancel the
-candidate. An idle queue, different queue layout, missing debugfs or a
-silent failure can prevent detection. This is intentionally conservative.
+cached queue indices. The original path requires a nonempty TX queue 2,
+both RX rings, interface index and received packet count to stay unchanged
+for 90 seconds. The optional adaptive path below also covers drained TX.
+Both require new timeouts at every poll. Missing or malformed samples,
+a polling gap over 50 seconds or observed RX progress reset confirmation.
 
 Default action: log a summary and overwrite one RAM record at
 `/var/run/e80-stall.last`. `--check` verifies target identity only. Stop and
@@ -58,18 +58,29 @@ parsing. No private captures are included.
 The [21 December failure](VALIDATION.md#21-december-stall-on-the-trial-boot)
 was detected but only reported. A spent one-shot is never an opt-in. The new
 mode requires a separate root-owned 0700 directory at `/overlay/e80-stall`
-and a root-owned 0600 regular file named `allow` containing exactly
-`confirmed-stall-reboot-12h` and a newline. Neither is shipped. Remove
-`allow` to disable this mode. Do not combine it with one-shot recovery.
+and a root-owned 0600 regular file named `allow` containing one of the
+following exact lines with a final newline. Neither is shipped. Remove the
+file to disable limited recovery. Do not combine it with one-shot recovery.
+
+* `confirmed-stall-reboot-12h`: original TX+RX path only.
+* `confirmed-stall-rx-4h-12h`: also allow a previously receiving AP with
+  unchanged packet count, interface index and both RX ring indices for at
+  least 180 seconds of continuing MCU failures. TX may change or drain;
+  queue 2 must still be readable and valid. The old policy and one-shot
+  do not authorize this additional trigger. See [the incident](VALIDATION.md#22-december-two-stalls).
 
 This requests a normal **whole-router reboot**, interrupting both bands,
 Ethernet and PPP. It uses the same strict confirmation, not a timer, ping
 failure, single warning or an RX plateau alone. Before requesting reboot it
 reserves one attempt in RAM, saves the queue evidence as `last` on UBIFS,
 syncs and rechecks the policy, maintenance, timeout and traffic state.
-A reservation is not proof of a reboot. Do not remove `last`: its presence
-inhibits another attempt until at least 12 hours of uptime on a later boot.
-The first reservation is subject to the normal ten-minute startup exclusion.
+A reservation is not proof of a reboot. Do not remove `last`. Without any
+record the first attempt has the normal ten-minute startup exclusion. With
+a record, the default minimum uptime on the next boot is 12 hours. Only the
+adaptive policy can reduce that to four hours, and only when the preceding
+reservation was made after at least 12 hours of uptime. An early reservation
+therefore restores the 12-hour minimum. Each boot starts its own uptime
+clock, including manual restarts. Expiration alone never triggers a reboot.
 No forced reboot or retry after reservation. A hard lock, hung shutdown,
 changing queues or missing evidence can still prevent recovery. Stop the
 service before maintenance; checks cannot eliminate all races.

@@ -88,3 +88,23 @@ with **synthetic** timeout timestamps. The optional limited policy requested
 one mock reboot, not a real one. Tests also cover the next boot, cooldown,
 maintenance, revocation, storage failures and progress during sync. See the
 [recovery contract](MT7663-STALL.md#limited-recovery-after-a-confirmed-stall).
+
+## 22 December: two stalls
+
+The first reservation at uptime 66,506 s was followed by a new boot about
+23 seconds later, consistent with a normal automatic reboot. The second
+boot recorded another timeout burst after about six hours. The previous
+12-hour limit still applied. In the final retained window the 5 GHz RX
+packet count and both ring positions remained fixed while TX queue 2
+emptied. The old detector required a nonempty TX queue. Both incidents
+recorded a warning in `__ieee80211_stop_tx_ba_session` after MCU timeouts.
+This does not establish the initial cause. Reports have gaps and do not
+explain the entire night. The owner restarted the router in the morning.
+
+On 23 December the [adaptive policy](MT7663-STALL.md#limited-recovery-after-a-confirmed-stall)
+was installed without a router reboot. The BusyBox fixture uses observed
+queue positions and packet count with synthetic continuing timeouts, not
+a complete incident replay. It checks zero and changing TX, RX progress,
+missing evidence, policy revocation and the alternating cooldown. Native
+checks used a temporary copy of the prior reservation and simulated uptime;
+no live outage or recovery was induced.
