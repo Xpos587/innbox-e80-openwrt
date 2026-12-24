@@ -81,7 +81,15 @@ adaptive policy can reduce that to four hours, and only when the preceding
 reservation was made after at least 12 hours of uptime. An early reservation
 therefore restores the 12-hour minimum. Each boot starts its own uptime
 clock, including manual restarts. Expiration alone never triggers a reboot.
-No forced reboot or retry after reservation. A hard lock, hung shutdown,
+A newer matching timeout during sync does not invalidate a fresh burst.
+If the final checks veto a limited request before dispatch, the guard
+restores the previous reservation only if its own record still matches.
+After a successful rollback it requires a full new confirmation window.
+Storage failures can leave the guard locked. One-shot tokens stay spent.
+Once reboot is invoked there is no retry, even on error. If it returns,
+`dispatch` in the policy directory records the result when possible. It
+can be stale or absent and cannot establish that a reboot completed.
+There is no forced reboot. A hard lock, hung shutdown,
 changing queues or missing evidence can still prevent recovery. Stop the
 service before maintenance; checks cannot eliminate all races.
 

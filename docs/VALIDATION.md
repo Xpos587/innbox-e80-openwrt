@@ -108,3 +108,18 @@ a complete incident replay. It checks zero and changing TX, RX progress,
 missing evidence, policy revocation and the alternating cooldown. Native
 checks used a temporary copy of the prior reservation and simulated uptime;
 no live outage or recovery was induced.
+
+## 24 December: timeout during the final check
+
+The reservation at uptime 80,866 s named the timeout at 80,846 s. Another
+matching timeout arrived at 80,866.157553 s. A warning 112 seconds after
+the reservation was still on the same boot. The old guard did not record
+whether it invoked reboot, so the precise failure path is unknown.
+
+With the recorded timeout times and fixed RX state, simulated checks at
+80,866.10 and 80,866.20 s passed then failed on the old guard. Both passed
+on the replacement. The shell fixture also checks resumed RX, missing or
+regressing evidence, a fresh confirmation window after cancellation and
+no repeat after a failed reboot command. Only the guard was restarted on
+the device. No radio failure or reboot was induced; the cause of the
+underlying MT7663 stall remains unresolved.

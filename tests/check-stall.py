@@ -76,7 +76,7 @@ def run(case, trace, start=1000):
         if case == 'upgrade':
             put('tmp/sysupgrade', '1')
         put('trace', trace)
-        script = source.replace('/sbin/reboot', 'echo reboot >> actions')
+        script = source.replace('/sbin/reboot', 'mock_reboot')
         # Model root ownership without requiring privileges; keep real file modes.
         script = script.replace('$3==0 && $4==0', f'$3=={os.getuid()} && $4=={os.getgid()}')
         script = script.replace('"/overlay"', '"MOUNTPOINT"')
@@ -87,9 +87,20 @@ def run(case, trace, start=1000):
         mocks = '''
 logger() { echo "$*" >> events; }
 pidof() { return 1; }
+mock_reboot() { echo reboot >> actions; [ "$scenario" != rx-error ]; }
 sync() {
     echo sync >> syncs
+    [ "$(wc -l < syncs)" = 1 ] || return 0
     case "$scenario" in
+        rx-new|rx-new-progress|rx-retry|limited-new)
+            echo "[$clock.157553] mt7615e 0001:01:00.0: Message 000049ed (seq 1) timeout" >> trace
+            echo "$clock.20 0" > proc/uptime
+            if [ "$scenario" = rx-new-progress ]; then echo 11725732 > sys/class/net/phy1-ap0/statistics/rx_packets; fi
+            if [ "$scenario" = rx-retry ] && [ ! -e recovered ]; then
+                touch recovered; echo 11725732 > sys/class/net/phy1-ap0/statistics/rx_packets
+            fi;;
+        rx-lost) : > trace;;
+        rx-regress) awk -v end="$((clock-15))" 'substr($1,2)+0<=end' trace > reduced; mv reduced trace;;
         limited-sync) return 1;;
         rx-txrace) echo '2 | 1 | 1 | 0 |' > sys/kernel/debug/ieee80211/phy1/mt76/xmit-queues;;
         rx-late) echo 11725732 > sys/class/net/phy1-ap0/statistics/rx_packets;;
@@ -107,12 +118,13 @@ uci() {
         *show*) echo wireless.radio1=wifi-device; if [ "$scenario" = disabled ]; then echo "wireless.radio1.disabled='1'"; fi;;
     esac
 }
-dmesg() { awk -v end="$clock" 'substr($1,2)+0<=end' trace; }
+dmesg() { awk -v end="$(cut -d' ' -f1 proc/uptime)" 'substr($1,2)+0<=end' trace; }
 sleep() {
     limit=6; if [ "$scenario" = limited-cross ]; then limit=10; fi
-    case "$scenario" in rx-*) limit=8;; idle) limit=9;; esac
+    case "$scenario" in rx-retry) limit=15;; rx-*) limit=8;; idle) limit=9;; esac
     i=$((i+1)); [ "$i" -le "$limit" ] || return 1
     clock=$((clock+30)); echo "$clock.50 0" > proc/uptime
+    case "$scenario" in rx-new*|rx-retry|limited-new) echo "$clock.10 0" > proc/uptime;; esac
     case "$scenario" in limited|limited-first|limited-again|limited-cross)
         echo '2 | 19 | 19 | 0 |' > sys/kernel/debug/ieee80211/phy1/mt76/xmit-queues
         printf '0 | 511 | 1 | 2 |\\n1 | 511 | 511 | 0 |\\n' > sys/kernel/debug/ieee80211/phy1/mt76/rx-queues
@@ -133,11 +145,20 @@ i=0
             subprocess.run(shell+['watch', '--watch'], cwd=base, check=True, timeout=5)
         invoke()
         if adaptive:
-            if case in ('rx-zero','rx-drain','rx-after','rx-boundary','rx-txrace'):
+            if case == 'rx-error':
+                assert (base/'actions').read_text() == 'reboot\n'
+                assert 'reboot=returned-error' in (policy/'dispatch').read_text()
+                invoke()
+                assert (base/'actions').read_text() == 'reboot\n'
+            elif case == 'rx-retry':
+                assert (base/'actions').read_text() == 'reboot\n'
+                assert f'uptime={start+390} first_sample={start+210}' in (policy/'last').read_text()
+            elif case in ('rx-zero','rx-drain','rx-after','rx-boundary','rx-txrace','rx-new'):
                 assert (base/'actions').read_text() == 'reboot\n'
                 assert 'reason=rx' in (base/'events').read_text()
                 assert f'uptime={start+180} first_sample={start}' in (policy/'last').read_text()
-                assert (base/'syncs').read_text() == 'sync\n'
+                assert (base/'syncs').read_text() == 'sync\nsync\n'
+                assert 'reboot=returned-ok' in (policy/'dispatch').read_text()
                 if case == 'rx-zero':
                     # Restart at the same six-hour uptime with the actual new reservation.
                     (base/'var/run/e80-stall-fired').rmdir()
@@ -145,11 +166,17 @@ i=0
                     assert (base/'actions').read_text() == 'reboot\n'
             else:
                 assert not (base/'actions').exists(), case
+                if case in ('rx-new-progress','rx-lost','rx-regress','rx-revoke','rx-late'):
+                    assert not (base/'var/run/e80-stall-fired').exists()
+                    assert (policy/'last').read_text().startswith('uptime=66506 ')
         elif limited:
             assert (base/'events').exists()
-            if case in ('limited', 'limited-first', 'limited-again', 'limited-cross'):
+            if case == 'limited-new':
                 assert (base/'actions').read_text() == 'reboot\n'
-                assert (base/'syncs').read_text() == 'sync\n'
+            elif case in ('limited', 'limited-first', 'limited-again', 'limited-cross'):
+                assert (base/'actions').read_text() == 'reboot\n'
+                assert (base/'syncs').read_text() == 'sync\nsync\n'
+                assert 'reboot=returned-ok' in (policy/'dispatch').read_text()
                 assert 'queues=10:41499442:19:19:0:1:2:511:0' in (policy/'last').read_text()
                 decision_start = 43200 if case == 'limited-cross' else start
                 assert f'uptime={decision_start+90} first_sample={decision_start}' in (policy/'last').read_text()
@@ -205,5 +232,10 @@ for name in ('zero','drain','traffic','ring','gap','brake','after','boundary','e
     start = {'after': 43200, 'boundary': 14400, 'early': 14100}.get(name, 21992)
     stop = start + (70 if name == 'quiet' else 300)
     run('rx-'+name, '\n'.join(log(t) for t in range(start-100, stop, 20)), start)
+# A new matching timeout can arrive between the two last-chance checks.
+for name in ('rx-new','rx-new-progress','rx-lost','rx-regress','rx-retry','limited-new','rx-error'):
+    start = 80686
+    trace = '\n'.join(log(t) for t in range(start-110, start+440, 20))
+    run(name, trace, start)
 if len(sys.argv) == 3:
     run('replay', Path(sys.argv[1]).read_text(), int(sys.argv[2]))

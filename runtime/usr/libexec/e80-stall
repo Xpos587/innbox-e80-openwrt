@@ -100,7 +100,9 @@ safe() {
 	esac
 	read -r current rest < /proc/uptime &&
 	[ "${current%.*}" -ge "$now" ] && [ "$((${current%.*}-now))" -le 10 ] &&
-	[ "$(dmesg | burst "$current")" = "$last" ] &&
+	# Another matching failure during sync strengthens the evidence. A lost,
+	# stale or regressing burst must still veto the request.
+	latest=$(dmesg | burst "$current") && [ "$latest" -ge "$last" ] &&
 	check=$(sample) || return 1
 	if [ "$reason" = both ]; then
 		[ "$check" = "$snap" ]
@@ -114,6 +116,20 @@ rx_key() {
 	local IFS=:
 	set -- $1
 	[ "$#" = 9 ] && printf '%s\n' "$1:$2:$6:$7:$8:$9"
+}
+
+# Never undo a reservation once reboot has been invoked. Before dispatch,
+# restore only our own record and allow a fresh full confirmation window.
+cancel_pending() {
+	logger -t e80-stall "not dispatched: $1"
+	[ "$mode" = limited ] || return 0
+	cmp -s /var/run/e80-stall.last "$policy/last" || return 0
+	if [ -n "$previous" ]; then
+		mv -fT "$previous" "$policy/last" || return 0
+	else
+		rm -f "$policy/last" || return 0
+	fi
+	sync && rmdir /var/run/e80-stall-fired
 }
 
 recover() {
@@ -140,20 +156,30 @@ recover() {
 		cat /var/run/e80-stall.last > "$arm.used" || return 0
 	else
 		recurring && budget && [ "$(cat "$policy/allow")" = "$allow" ] || return 0
+		previous=
+		if [ -f "$policy/last" ]; then
+			previous=$(mktemp "$policy/previous.XXXXXX") || return 0
+			cat "$policy/last" > "$previous" && cmp -s "$previous" "$policy/last" || return 0
+		fi
 		file=$(mktemp "$policy/record.XXXXXX") || return 0
 		cat /var/run/e80-stall.last > "$file" && mv -fT "$file" "$policy/last" || {
 			rm -f "$file"; return 0
 		}
 	fi
 	sync || return 0
-	safe || return 0
 	if [ "$mode" = limited ]; then
 		recurring && [ "$(cat "$policy/allow")" = "$allow" ] &&
-		cmp -s /var/run/e80-stall.last "$policy/last" || return 0
-		if [ "$reason" = rx ]; then adaptive || return 0; fi
+		cmp -s /var/run/e80-stall.last "$policy/last" || {
+			cancel_pending policy; return 0
+		}
 	fi
+	safe || { cancel_pending recheck; return 0; }
 	logger -t e80-stall "$mode: confirmed MT7663 stall; requesting normal reboot"
-	/sbin/reboot
+	if /sbin/reboot; then result=returned-ok; else result=returned-error; fi
+	if [ "$mode" = limited ]; then
+		[ -z "$previous" ] || rm -f "$previous"
+		printf 'uptime=%s latest=%s reboot=%s\n' "$now" "$latest" "$result" > "$policy/dispatch" && sync
+	fi
 }
 
 case "${1:-}" in
