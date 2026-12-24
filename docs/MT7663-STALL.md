@@ -226,3 +226,40 @@ future cold-start trial must consume its opt-in before loading any trial
 code, preserve stock files and provide a tested independent rollback.
 Compare MCU timeouts, IRQ progress, queue indices and real association on
 both bands over multiple previous failure intervals; a short boot is not proof.
+
+## 24 December: firmware recovery ordering (not installed)
+
+The first retained timeout was beacon offload at uptime 80,607.578 s.
+At 80,613 s the RX head/tail pairs were 486/487 and 6/7. By 80,644 s
+both were 511/0. RX packets stayed at 22,251,228 across those samples.
+This is consistent with ring reinitialization, not proof of a firmware
+reset. The aggregation warning at 80,973 s came later. Neither event
+identifies what stopped reception in the first place.
+
+In mt76 0936617d, `mt7615/pci_mac.c:259–283` clears both reset flags,
+restarts the TX worker and wakes queues before signalling RESET_DONE and
+waiting for NORMAL_STATE. The worker is scheduled on enable. The reset
+flags gate ordinary and raw MCU submissions in `dma.c:640,685`. This
+leaves a window for TX while firmware readiness is unconfirmed. Whether
+traffic actually entered that window on the device is unknown.
+
+[Patch 108](../patches/experimental/108-mt7663-ser-tx.patch) keeps the
+worker parked, queues stopped and flags set through the final bounded
+wait on single-PHY V2 E80 MT7663 only. NAPI resumes as before. On timeout
+it still releases the gates, not a guarantee of firmware readiness.
+The patch does not initiate resets or replay failed commands. The recorder
+retains the latest two independent observations in its 120 s window:
+`ser_pre=time:main/mcu` samples descriptor completion after NAPI stops,
+before PDMA acknowledgement (1 set, 0 clear, -1 unavailable), and
+`ser=time:reset:recovery:normal` records wait successes (0 also covers a
+skipped recovery wait). DMA can still change descriptors. These samples
+need not belong to the same reset and are not independent save triggers.
+
+Run `uv run --offline --no-project tests/check-ser-tx.py /absolute/path/to/mt76`
+on the pinned source. The extracted worker tests cover 16 target combinations
+and eight simulated wait outcomes each, before and after patching. They do
+not model simultaneous interrupts or real firmware. An isolated 6.18.60
+MIPS build against base patches 100–103 reproduced all five stock modules.
+Adding only 108 changed only `mt7615e.ko`; module metadata and exports matched,
+101 imports resolved. The existing RX107 loader is **not** compatible with
+this artifact. Do not hot-unload the running stack.

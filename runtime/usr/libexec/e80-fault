@@ -80,6 +80,16 @@ EOF
 			}
 		}
 	}
+	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: E80 SER pre=(-1|[01])\/(-1|[01])$/ {
+		sub(/^\[ */, ""); sub(/\]/, "", $1)
+		if ($1+0 >= now-120 && $1+0 < now+1 && length($1)<24)
+			pre=$1 ":" substr($6,5)
+	}
+	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: E80 SER dma=[01] recovery=[01] normal=[01]$/ {
+		sub(/^\[ */, ""); sub(/\]/, "", $1)
+		if ($1+0 >= now-120 && $1+0 < now+1 && length($1)<24)
+			ser=$1 ":" substr($6,5) ":" substr($7,10) ":" substr($8,8)
+	}
 	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: E80 RX repoll ring=[01] tail=[0-9]+ scheduled=[01]$/ {
 		sub(/^\[ */, ""); sub(/\]/, "", $1); sub(/^ring=/, "", $7)
 		sub(/^tail=/, "", $8); sub(/^scheduled=/, "", $9)
@@ -94,13 +104,16 @@ EOF
 		if ($1+0 >= now-120 && $1+0 < now+1 && length($1)<24 && length($5)==8) {
 			n++; cmd=$1 ":" $5
 		}
-	} END {print n+0,(repoll=="" ? "-" : repoll),(warn=="" ? "-" : warn),(cmd=="" ? "-" : cmd),diag}') || return 1
-	read -r mcu repoll warn cmd diag <<EOF
+	} END {print n+0,(repoll=="" ? "-" : repoll),(warn=="" ? "-" : warn),(cmd=="" ? "-" : cmd),
+		     (ser=="" ? "-" : ser),(pre=="" ? "-" : pre),diag}') || return 1
+	read -r mcu repoll warn cmd ser pre diag <<EOF
 $result
 EOF
 	if [ "$warn" != - ] && [ $((taint & 512)) -ne 0 ]; then counters="$counters warn_site=$warn"; fi
 	if [ "$cmd" != - ]; then counters="$counters mcu_last=$cmd"; fi
 	if [ "$mcu" -gt 0 ] && [ -n "$diag" ]; then counters="$counters diag=[$diag"; fi
+	if [ "$pre" != - ]; then counters="$counters ser_pre=$pre"; fi
+	if [ "$ser" != - ]; then counters="$counters ser=$ser"; fi
 	if [ "$repoll" != - ]; then counters="$counters repoll=$repoll"; fi
 	stall=0; [ ! -s /var/run/e80-stall.last ] || stall=1
 	rings=; tx2=

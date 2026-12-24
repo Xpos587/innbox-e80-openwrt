@@ -1,0 +1,119 @@
+Subject: [EXPERIMENTAL] mt7615: defer E80 MT7663 TX resume across SER handshake
+
+On V2 single-PHY E80, keep the reset gates closed and the worker parked
+through the normal-state wait. Leave NAPI and MCU interrupt handling live.
+Retain bounded cleanup on timeout. This changes recovery, not the initial
+firmware fault. Standalone against 0936617d, not combined with 104-107.
+
+---
+--- a/mt7615/pci_mac.c
++++ b/mt7615/pci_mac.c
+@@ -9,6 +9,7 @@
+ 
+ #include <linux/etherdevice.h>
+ #include <linux/timekeeping.h>
++#include <linux/of.h>
+ 
+ #include "mt7615.h"
+ #include "../dma.h"
+@@ -203,6 +204,7 @@
+ 	struct mt7615_phy *phy2;
+ 	struct mt76_phy *ext_phy;
+ 	struct mt7615_dev *dev;
++	bool defer_tx, normal, dma_done = false, recovered = false;
+ 	unsigned long timeout;
+ 	int i;
+ 
+@@ -212,6 +214,10 @@
+ 
+ 	if (!(READ_ONCE(dev->reset_state) & MT_MCU_CMD_STOP_PDMA))
+ 		return;
++
++	defer_tx = is_mt7663(&dev->mt76) && !ext_phy &&
++		   dev->fw_ver == MT7615_FIRMWARE_V2 &&
++		   of_machine_is_compatible("iskratel,innbox-e80");
+ 
+ 	ieee80211_stop_queues(mt76_hw(dev));
+ 	if (ext_phy)
+@@ -245,4 +251,20 @@
++	if (defer_tx) {
++		int done[2] = { -1, -1 };
++
++		/* RX NAPI is stopped. Sample before resetting either ring. */
++		for (i = 0; i < 2; i++) {
++			struct mt76_queue *q = &dev->mt76.q_rx[i];
++
++			if (q->desc && q->queued > 0 && q->tail < q->ndesc)
++				done[i] = !!(le32_to_cpu(READ_ONCE(q->desc[q->tail].ctrl)) &
++					     MT_DMA_CTL_DMA_DONE);
++		}
++		dev_info_ratelimited(dev->mt76.dev, "E80 SER pre=%d/%d\n",
++				     done[0], done[1]);
++	}
++
+ 	mt7615_hif_int_event_trigger(dev, MT_MCU_INT_EVENT_PDMA_STOPPED);
+ 
+ 	if (mt7615_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
++		dma_done = true;
+ 		mt7615_dma_reset(dev);
+@@ -253,15 +275,20 @@
+ 		mt76_wr(dev, MT_WPDMA_MEM_RNG_ERR, 0);
+ 
+ 		mt7615_hif_int_event_trigger(dev, MT_MCU_INT_EVENT_PDMA_INIT);
+-		mt7615_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
+-	}
+-
+-	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+-	clear_bit(MT76_RESET, &dev->mphy.state);
+-	if (phy2)
+-		clear_bit(MT76_RESET, &phy2->mt76->state);
+-
+-	mt76_worker_enable(&dev->mt76.tx_worker);
++		recovered = mt7615_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
++	}
++
++	/* Keep RX available for the handshake. Do not restart TX or
++	 * accept MCU submissions until the final wait has ended.
++	 */
++	if (!defer_tx) {
++		clear_bit(MT76_MCU_RESET, &dev->mphy.state);
++		clear_bit(MT76_RESET, &dev->mphy.state);
++		if (phy2)
++			clear_bit(MT76_RESET, &phy2->mt76->state);
++
++		mt76_worker_enable(&dev->mt76.tx_worker);
++	}
+ 
+ 	napi_enable(&dev->mt76.tx_napi);
+ 	mt76_for_each_q_rx(&dev->mt76, i) {
+@@ -275,12 +302,26 @@
+ 	}
+ 	local_bh_enable();
+ 
+-	ieee80211_wake_queues(mt76_hw(dev));
+-	if (ext_phy)
+-		ieee80211_wake_queues(ext_phy->hw);
++	if (!defer_tx) {
++		ieee80211_wake_queues(mt76_hw(dev));
++		if (ext_phy)
++			ieee80211_wake_queues(ext_phy->hw);
++	}
+ 
+ 	mt7615_hif_int_event_trigger(dev, MT_MCU_INT_EVENT_RESET_DONE);
+-	mt7615_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
++	normal = mt7615_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
++
++	if (defer_tx) {
++		dev_info_ratelimited(dev->mt76.dev,
++				     "E80 SER dma=%d recovery=%d normal=%d\n",
++				     dma_done, recovered, normal);
++		clear_bit(MT76_MCU_RESET, &dev->mphy.state);
++		clear_bit(MT76_RESET, &dev->mphy.state);
++
++		mt76_worker_enable(&dev->mt76.tx_worker);
++
++		ieee80211_wake_queues(mt76_hw(dev));
++	}
+ 
+ 	mt7615_update_beacons(dev);
+ 
