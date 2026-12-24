@@ -227,7 +227,7 @@ code, preserve stock files and provide a tested independent rollback.
 Compare MCU timeouts, IRQ progress, queue indices and real association on
 both bands over multiple previous failure intervals; a short boot is not proof.
 
-## 24 December: firmware recovery ordering (not installed)
+## 24 December: firmware recovery ordering (one trial boot)
 
 The first retained timeout was beacon offload at uptime 80,607.578 s.
 At 80,613 s the RX head/tail pairs were 486/487 and 6/7. By 80,644 s
@@ -263,3 +263,16 @@ MIPS build against base patches 100–103 reproduced all five stock modules.
 Adding only 108 changed only `mt7615e.ko`; module metadata and exports matched,
 101 imports resolved. The existing RX107 loader is **not** compatible with
 this artifact. Do not hot-unload the running stack.
+
+A separately adapted one-shot loader passed 47 isolated boot cases with
+stock and 108 module bytes. On the authorized trial boot the gap between
+mt7615_mac_reset_work and mt7615_mmio_probe was 2,992 bytes as built for
+108 (stock: 2,400). The stock path was restored before acceptance at
+about 176 s. The guard exited and the hooks, token and trial file were
+removed. The updated passive recorder and existing stall guard were running.
+Both bands had authorized stations with leases and increasing RX/TX counts.
+The 5 GHz client received 35/35 gateway replies in the final check. External
+HTTPS was intermittent (8/9 in that check); no separate 2.4 GHz Internet
+test was performed. At 275 s the retained log showed no SER report, MCU
+timeout or kernel warning. This verifies startup, not recovery or stability.
+The next normal boot is expected to use stock; it was not induced.
