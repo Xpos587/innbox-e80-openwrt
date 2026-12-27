@@ -6,7 +6,7 @@ restart networking, arm reboot or load modules. Stop and disable it with
 `/etc/init.d/e80-fault stop` and `/etc/init.d/e80-fault disable`. The
 [stall detector](MT7663-STALL.md) remains independent and passive by default.
 
-Every 15 seconds the recorder samples local kernel counters. The last eight
+The main loop samples local kernel counters about every 15 seconds. The last eight
 lines in `/var/run/e80-fault/history` live in RAM. For each interface the
 fields are RX bytes/packets/errors/drops then TX bytes/packets/errors/drops.
 Use uptime and boot ID to align records; wall time can jump during NTP sync.
@@ -28,7 +28,7 @@ health from an absent event. No flash heartbeat is used.
   the first matching kernel function and offset in the last 120 s, without
   copying the raw warning or PID. It can be unrelated to the timeout. Older
   reports cannot be used to reconstruct these fields.
-* After an MCU timeout, read only cached mt76 debugfs queue indices on the
+* After an MCU timeout, the main loop also records cached queue indices on the
   expected MT7663 PCI device. rx_rings records ifindex and both head/tail
   pairs; tx2 records queued/head/tail. Save rxflat after at least two recent
   timeout lines and 30 seconds of equal sampled RX indices, regardless of
@@ -37,7 +37,7 @@ health from an absent event. No flash heartbeat is used.
   It cannot arm recovery. The December 5 archive had five equal RX samples
   spanning 20 s while TX changed, mostly **before** the first timeout. That
   short trace alone would not trigger rxflat. The first timeout still saves
-  its own report if sampled; no pre-timeout queue trace is collected.
+  its own report if sampled. See the finer RAM trace below.
 * repoll: the latest valid [107](MT7663-STALL.md#completed-rx-repoll-standalone-one-boot)
   attempt in the last 120 s, even without an MCU timeout. The field is
   `repoll=uptime:ring:tail:scheduled` (0 main, 1 MCU; tail 0–511). A final
@@ -58,6 +58,36 @@ external loss and a hung AP with normal operstate can evade these triggers.
 Synthetic BusyBox coverage: `uv run --offline --no-project tests/check-fault.py`
 from the checkout. A native RAM fixture also exercised a fake timeout and
 manual capture. Neither a physical power cut nor recovery was tested.
+
+## Before and after a radio failure
+
+On 27 December the recorder was updated without replacing the running 109
+module. Every ~5 seconds it keeps up to 48 samples in RAM at
+`/var/run/e80-fault/ticks`. Check tick uptime gaps before inferring continuity.
+Each tick includes ifindex, 5 GHz RX/TX packets, MT7663/MT7603 interrupt
+counts, system NET_RX/TASKLET softirqs, endpoint PCIe AER totals (correctable,
+nonfatal, fatal), RX main/MCU and TX software queues (queued:head:tail).
+These debugfs readers in pinned mt76 debugfs.c:57–96 read cached values,
+not hardware indices. A question mark means unavailable. A missing or invalid
+queue sample can leave a gap. Zero AER counts cannot rule out PCIe faults.
+
+For timeout, burst, rxflat, warning, stalled, manual and the two delayed
+reports the tick ring precedes up to 64 allowlisted kernel events from the
+last 240 seconds, then the ordinary eight history rows. Align tick, event_up
+and up by uptime within the same boot. Timeout records include command and
+sequence, which can wrap. SER pre, DMA109 and SER result retain kernel order;
+printing may be rate limited and events can be missing. Compare reception
+and IRQ progress before and after each reset. A DMA109 readback covers only
+the sampled register at engine start, not a continuous hardware trace.
+
+* follow: first sample at least 60 s after observing a first timeout.
+* late: independently, at least 90 s after observing a first burst.
+  These timers restart with the process. Both still obey per-boot latches.
+* shutdown: the K10 shutdown hook attempts a two-line marker only with the
+  stall latch and report present. It does not sample the radio during shutdown.
+  The helper has a 2 s timeout plus 1 s kill grace. A marker shows procd
+  reached this hook, not why shutdown started or whether it finished. Its
+  absence is inconclusive. The hook is not invoked on ordinary service restart.
 
 ## RX observations and driver check
 

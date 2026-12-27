@@ -25,6 +25,12 @@ dmesg() { cat ring; }
 df() { echo "ubi 20000 1000 $space 5% /overlay"; }
 sync() { echo write >> writes; }
 sleep() {
+    [ "$1" = 5 ] || exit 9
+    step=$((${step:-0}+1))
+    if [ $((step%3)) -ne 0 ]; then
+        echo "$((500+step*5)).00 0" > proc/uptime
+        return 0
+    fi
     i=$((i+1)); [ "$i" -lt "$count" ] || return 1
     echo "$((500+i*15)).00 0" > proc/uptime
     echo "wan: 123 12345678 0 0 0 0 0 0 111 $((23456789+i*12)) 0 0" > proc/net/dev
@@ -81,7 +87,7 @@ with TemporaryDirectory() as tmp:
     put('proc/sys/net/netfilter/nf_conntrack_count',1000)
     put('var/run/e80-stall.last','fixture')
     run()
-    expected=set('timeout burst stalled oom warning conntrack pressure wan ap silent'.split())
+    expected=set('timeout burst stalled oom warning conntrack pressure wan ap silent follow late'.split())
     assert {f.name for f in disk.iterdir()} == expected, expected ^ {f.name for f in disk.iterdir()}
     assert len((ram/'history').read_text().splitlines()) == 8
     assert 'irq=456' in (disk/'timeout').read_text()
@@ -99,10 +105,10 @@ with TemporaryDirectory() as tmp:
         if i==2: put('tmp/sysupgrade',1)
         if i==3: (base/'tmp/sysupgrade').unlink()
         run(free=space)
-        assert len((base/'writes').read_text().splitlines()) == (20 if i==3 else 10)
+        assert len((base/'writes').read_text().splitlines()) == (24 if i==3 else 12)
     assert 'boot=first' in (disk/'oom.prev').read_text()
     assert 'boot=boot3' in (disk/'oom').read_text()
-    print('PASS thresholds, 10 event classes, history cap, duplicate, space, upgrade, rotation')
+    print('PASS thresholds, 12 event classes, history cap, duplicate, space, upgrade, rotation')
 
     pci = 'sys/bus/pci/devices/0001:01:00.0'
     phy = 'sys/kernel/debug/ieee80211/phy1/mt76'
@@ -167,6 +173,52 @@ with TemporaryDirectory() as tmp:
     assert len(rows) == 32 and rows[-1].startswith('up=1160 dt=15 rx_drop_delta=5 no_dscp_delta=1 ')
     assert not any(row.startswith(f'up={t} ') for t in (1055,1070,1085,900,1130) for row in rows)
     print('PASS paired QDMA counters, malformed, reset, time gaps and ring bound')
+    # New boot: quiet baseline, isolated failure and a separate later burst.
+    ram.rename(base/'old-trace')
+    put('proc/sys/kernel/random/boot_id','trace')
+    put('proc/sys/kernel/tainted',4096)
+    put('proc/vmstat','oom_kill 0')
+    put('proc/net/route','pppoe-wan 00000000')
+    put('proc/meminfo','MemAvailable: 12000 kB')
+    put('proc/sys/net/netfilter/nf_conntrack_count',10)
+    put('proc/softirqs','NET_RX: 876\nTASKLET: 987')
+    for name, key in [('correctable','COR'), ('nonfatal','NONFATAL'), ('fatal','FATAL')]:
+        put(pci+'/aer_dev_'+name,'TOTAL_ERR_'+key+' 4')
+    put('ring','')
+    put('first',msg.format(560))
+    put('later','\n'.join([msg.format(560), *(msg.format(t) for t in (820,840,860,880)),
+        pre.replace('497','880'),dma.replace('497','880'),ser.replace('498','880'),
+        ser+' PRIVATE',msg.format(9999),dma.replace('0001:', '0000:'),msg.format(881)+' EXTRA']))
+    run(35,extra='''
+    echo "phy1-ap0: 123 $i 0 0 0 0 0 0 111 300 0 0" >> proc/net/dev
+    [ "$i" != 5 ] || cp first ring
+    [ "$i" != 26 ] || cp later ring
+    :''')
+    first = (disk/'timeout').read_text()
+    assert 'tick=505.00' in first and 'tick=575.00' in first
+    assert 'soft=876:987 aer=4:4:4' in first and 'r0=511:25:26' in first
+    assert 'event_up=560.123456 timeout=000049ed:3' in first
+    assert 'uptime=635' in (disk/'follow').read_text()
+    late = (disk/'late').read_text()
+    assert 'uptime=980' in late and 'packets=32:300' in late
+    assert len([l for l in late.splitlines() if l.startswith('tick=')]) == 48
+    assert len((ram/'ticks').read_text().splitlines()) == 48
+    assert late.count('event_up=') == 7 and 'PRIVATE' not in late and 'EXTRA' not in late
+    assert late.index('event_up=820.') < late.index('E80 SER pre=') < late.index('E80 DMA109') < late.index('E80 SER dma=')
+    print('PASS prehistory, per-command sequence, AER, reset order, independent delayed snapshots')
+
+
+    def shutdown():
+        subprocess.run(['busybox','sh','watch','--shutdown'], cwd=base, check=True, timeout=3)
+    shutdown()
+    assert not (disk/'shutdown').exists()
+    (base/'var/run/e80-stall-fired').mkdir()
+    shutdown()
+    stamp = (disk/'shutdown').read_text()
+    assert stamp.startswith('boot=trace\nevent=shutdown ') and len(stamp.splitlines()) == 2
+    shutdown()
+    assert not (disk/'shutdown.prev').exists()
+    print('PASS shutdown stamp only with reservation, no history required, once per boot')
 
     put('hook',hook.replace('/var/run/', './var/run/').replace('/usr/bin/setsid /usr/libexec/e80-aqm start', 'echo launched >> launches').replace('>/dev/null 2>&1 &','').replace('>./var/run/e80-aqm-start.log 2>&1 &',''))
     def notify(action='ifup', iface='wan'):

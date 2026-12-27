@@ -10,7 +10,7 @@ read -r board < /tmp/sysinfo/board_name || exit 1
 boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1
 [ -n "$boot" ] || exit 1
 
-# Read only cached software indices after a timeout. Do not contact the MCU.
+# Cached indices only. Never use the chip-specific MMIO queue reader.
 radio_snapshot() {
 	pci=/sys/bus/pci/devices/0001:01:00.0
 	phy=/sys/kernel/debug/ieee80211/phy1/mt76
@@ -27,6 +27,77 @@ radio_snapshot() {
 	END {if (bad || !idx || n!=1 || seen[0]!=1 || seen[1]!=1) exit 1
 	     print idx ":" rx[0] ":" rx[1],tx}' \
 		"$pci/net/phy1-ap0/ifindex" "$phy/xmit-queues" "$phy/rx-queues"
+}
+
+# A short RAM ring independent of the 15 s fault thresholds. No raw logs
+# or station identifiers; missing optional kernel counters are explicit.
+trace_tick() {
+	local pci phy cor fatal nonfatal soft
+	pci=/sys/bus/pci/devices/0001:01:00.0
+	phy=/sys/kernel/debug/ieee80211/phy1/mt76
+	[ -d "$pci/net/phy1-ap0" ] && [ "$(cat "$pci/device")" = 0x7663 ] &&
+	[ "$(readlink -f /sys/class/ieee80211/phy1/device)" = "$(readlink -f "$pci")" ] || return 0
+	cor=$pci/aer_dev_correctable; fatal=$pci/aer_dev_fatal; nonfatal=$pci/aer_dev_nonfatal
+	soft=/proc/softirqs
+	[ -r "$cor" ] || cor=/dev/null
+	[ -r "$fatal" ] || fatal=/dev/null
+	[ -r "$nonfatal" ] || nonfatal=/dev/null
+	[ -r "$soft" ] || soft=/dev/null
+	awk '
+	BEGIN {cor=nf=fatal=irq=other=rx=tx=net=task=idx="?"}
+	FILENAME==ARGV[1] && $1~/^[0-9]+[.][0-9]+$/ {up=$1}
+	FILENAME==ARGV[2] && $1~/^[0-9]+$/ {idx=$1}
+	FILENAME==ARGV[3] && $1=="phy1-ap0:" && $3~/^[0-9]+$/ && $11~/^[0-9]+$/ {rx=$3; tx=$11}
+	FILENAME==ARGV[4] && $2~/^[0-9]+$/ {
+		if ($NF=="mt7615e") irq=$2
+		if ($NF=="mt7603e") other=$2
+	}
+	FILENAME==ARGV[5] && $2~/^[0-9]+$/ {
+		if ($1=="NET_RX:") net=$2
+		if ($1=="TASKLET:") task=$2
+	}
+	$2~/^[0-9]+$/ {
+		if ($1=="TOTAL_ERR_COR") cor=$2
+		if ($1=="TOTAL_ERR_NONFATAL") nf=$2
+		if ($1=="TOTAL_ERR_FATAL") fatal=$2
+	}
+	FILENAME==ARGV[9] || FILENAME==ARGV[10] {
+		if ($1=="queue") next
+		if (NF!=8 || $2!="|" || $4!="|" || $6!="|" || $8!="|" ||
+		    $1!~/^[0-4]$/ || $3!~/^[0-9]+$/ || $5!~/^[0-9]+$/ || $7!~/^[0-9]+$/ ||
+		    $3+0>512 || $5+0>=512 || $7+0>=512) {bad=1; next}
+		k=(FILENAME==ARGV[9] ? "r" : "t") $1
+		if (k in q) bad=1
+		q[k]=$3 ":" $5 ":" $7
+	}
+	END {
+		if (!up || bad || !("r0" in q) || !("r1" in q) || !("t2" in q)) exit 1
+		printf "tick=%s idx=%s packets=%s:%s irq=%s:%s soft=%s:%s aer=%s:%s:%s",up,idx,rx,tx,irq,other,net,task,cor,nf,fatal
+		for (i=0;i<2;i++) printf " r%d=%s",i,q["r" i]
+		for (i=0;i<5;i++) if (("t" i) in q) printf " t%d=%s",i,q["t" i]
+		print ""
+	}' /proc/uptime "$pci/net/phy1-ap0/ifindex" /proc/net/dev /proc/interrupts "$soft" \
+		"$cor" "$nonfatal" "$fatal" "$phy/rx-queues" "$phy/xmit-queues" > "$ram/tick.new" || return 0
+	{ if [ -f "$ram/ticks" ]; then tail -n 47 "$ram/ticks" || return 1; fi
+	  cat "$ram/tick.new"; } > "$ram/ticks.next" && mv -f "$ram/ticks.next" "$ram/ticks"
+}
+
+# Preserve individual events in kernel order rather than pairing unrelated
+# latest values. Keep only the last 64 allowlisted records in four minutes.
+timeline() {
+	dmesg | awk -v now="$now" '
+	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: / {
+		sub(/^\[ */, ""); sub(/\]/, "", $1)
+		if (length($1)>23 || $1+0<now-240 || $1+0>=now+1) next
+		t=$1; sub(/^[^ ]+ mt7615e 0001:01:00\.0: /, "")
+		if (length($0)>70) next
+		if (/^Message [[:xdigit:]]+ \(seq [0-9]+\) timeout$/ && length($2)==8 && length($4)<=4) {
+			sub(/\)$/, "", $4); print "event_up=" t " timeout=" $2 ":" $4
+		} else if (/^E80 SER pre=(-1|[01])\/(-1|[01])$/ ||
+		           /^E80 SER dma=[01] recovery=[01] normal=[01]$/ ||
+		           (/^E80 DMA109 before=[[:xdigit:]]+ after=[[:xdigit:]]+$/ && length($3)==15 && length($4)==14))
+			print "event_up=" t " " $0
+	}' | tail -n 64
 }
 
 sample() {
@@ -135,7 +206,7 @@ save() {
 	# Reserve the attempt in RAM before any writes, even on ENOSPC.
 	[ ! -d "$ram/$kind" ] || return 0
 	mkdir "$ram/$kind" 2>/dev/null || return 0
-	[ ! -e /tmp/sysupgrade ] && [ ! -e /var/run/e80mon-recovery ] || return 0
+	[ ! -e /tmp/sysupgrade ] && [ ! -e /tmp/.sysupgrade ] && [ ! -e /var/run/e80mon-recovery ] || return 0
 	awk '$2=="/overlay" && $3=="ubifs" && $4~/^rw,/ {ok=1} END {exit !ok}' /proc/mounts || return 0
 	df -k /overlay | awk '$NF=="/overlay" && $4+0>=2048 {ok=1} END {exit !ok}' || return 0
 	mkdir -p "$disk" || return 1
@@ -143,13 +214,23 @@ save() {
 	if [ -f "$file" ] && grep -qxF "boot=$boot" "$file"; then return 0; fi
 	{
 		printf 'boot=%s\nevent=%s epoch=%s uptime=%s\n' "$boot" "$kind" "$(date +%s)" "$now" &&
-		tail -n 8 "$ram/history"
+		case "$kind" in
+			timeout|burst|rxflat|warning|stalled|follow|late|manual)
+				if [ -s "$ram/ticks" ]; then tail -n 48 "$ram/ticks" || return 1; fi
+				timeline;;
+			shutdown) :;;
+		esac && if [ "$kind" != shutdown ]; then tail -n 8 "$ram/history"; fi
 	} > "$file.new" || return 1
 	if [ -f "$file" ]; then mv -f "$file" "$file.prev" || return 1; fi
 	mv -f "$file.new" "$file" && sync
 }
 
 case ${1:-} in
+	--shutdown)
+		[ -d /var/run/e80-stall-fired ] && [ -s /var/run/e80-stall.last ] || exit 0
+		read -r up rest < /proc/uptime || exit 1
+		now=${up%.*}
+		save shutdown; exit;;
 	--check) sample && echo "$line"; exit;;
 	--mark) mkdir -p "$ram" && sample && echo "$line" >> "$ram/history" && save manual; exit;;
 	--watch) ;;
@@ -158,7 +239,9 @@ esac
 mkdir -p "$ram" || exit 1
 wan=0; wifi=0; low=0; silent=0; last_rx=-1; last_tx=0
 prev_drops=?; prev_nd=?; prev_up=0; prev_rings=; steady=0
+follow=0; late=0
 while :; do
+	trace_tick 2>/dev/null || :
 	sample || exit 1
 	printf '%s\n' "$line" >> "$ram/history" || exit 1
 	tail -n 8 "$ram/history" > "$ram/next" && mv -f "$ram/next" "$ram/history" || exit 1
@@ -183,6 +266,11 @@ while :; do
 	[ "$repoll" = - ] || save repoll
 	[ "$mcu" -eq 0 ] || save timeout
 	[ "$mcu" -lt 4 ] || save burst
+	# A transient timeout and a later burst may be hours apart on one boot.
+	if [ "$mcu" -gt 0 ] && [ "$follow" = 0 ]; then follow=$((now+60)); fi
+	if [ "$mcu" -ge 4 ] && [ "$late" = 0 ]; then late=$((now+90)); fi
+	if [ "$follow" -gt 0 ] && [ "$now" -ge "$follow" ]; then save follow; follow=-1; fi
+	if [ "$late" -gt 0 ] && [ "$now" -ge "$late" ]; then save late; late=-1; fi
 	if [ "$mcu" -ge 2 ] && [ "$steady" -ge 30 ]; then save rxflat; fi
 	[ "$stall" -eq 0 ] || save stalled
 	[ "$oom" -eq 0 ] || save oom
@@ -202,5 +290,9 @@ while :; do
 		[ "$wan" -ne 3 ] || save wan
 		[ "$wifi" -ne 3 ] || save ap
 	fi
-	sleep 15 || exit 0
+	sleep 5 || exit 0
+	trace_tick 2>/dev/null || :
+	sleep 5 || exit 0
+	trace_tick 2>/dev/null || :
+	sleep 5 || exit 0
 done

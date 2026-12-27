@@ -4,6 +4,14 @@ START=98
 STOP=10
 USE_PROCD=1
 
+shutdown() {
+	# Only the K10 shutdown path, never ordinary restart or stop.
+	if [ -d /var/run/e80-stall-fired ]; then
+		/usr/bin/timeout -k 1 2 /usr/libexec/e80-fault --shutdown || :
+	fi
+	stop
+}
+
 start_service() {
 	procd_open_instance
 	procd_set_param command /usr/libexec/e80-fault --watch
