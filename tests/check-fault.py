@@ -62,11 +62,14 @@ with TemporaryDirectory() as tmp:
     put('sys/class/net/phy1-ap0/operstate','down')
     run(2)
     assert not disk.exists()
+    dma = '[497.333] mt7615e 0001:01:00.0: E80 DMA109 before=00000000 after=10001c30'
     pre = '[497.222] mt7615e 0001:01:00.0: E80 SER pre=1/-1'
     ser = '[498.123] mt7615e 0001:01:00.0: E80 SER dma=1 recovery=0 normal=1'
     site = '__ieee80211_stop_tx_ba_session+0x284/0x2a4'
     warning = '[  498.555] WARNING: CPU: 0 PID: 123 at net/mac80211/agg-tx.c:399 ' + site + ' [mac80211] PRIVATE'
     put('ring','\n'.join([*(msg.format(t) for t in range(420,501,20)),
+                          dma, dma+'0', dma+' extra', dma.replace('497','300'), dma.replace('497','501'),
+                          dma.replace('0001:', '0000:').replace('10001c30','ffffffff'),
                           pre, pre+' extra', pre.replace('1/-1','0/2'), pre.replace('497','300'),
                           ser, ser+' extra', ser.replace('498','999'), ser.replace('498','300'),
                           ser.replace('0001:', '0000:').replace('dma=1','dma=0'), ser.replace('normal=1','normal=2'),
@@ -85,6 +88,7 @@ with TemporaryDirectory() as tmp:
     saved = (disk/'warning').read_text()
     assert 'warn_site=498.555:' + site in saved and 'PRIVATE' not in saved and 'PID:' not in saved
     assert 'mcu_last=500.123456:000049ed' in saved and 'mcu120=5 ' in saved
+    assert 'dma109=497.333:00000000:10001c30' in saved
     assert 'ser_pre=497.222:1/-1' in saved
     assert 'ser=498.123:1:0:1' in saved
     print('PASS bounded warning site and command ID without raw task or warning text')

@@ -80,6 +80,11 @@ EOF
 			}
 		}
 	}
+	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: E80 DMA109 before=[[:xdigit:]]+ after=[[:xdigit:]]+$/ {
+		sub(/^\[ */, ""); sub(/\]/, "", $1)
+		if ($1+0 >= now-120 && $1+0 < now+1 && length($1)<24 && length($6)==15 && length($7)==14)
+			dma=$1 ":" substr($6,8) ":" substr($7,7)
+	}
 	/^\[ *[0-9]+\.[0-9]+\] mt7615e 0001:01:00\.0: E80 SER pre=(-1|[01])\/(-1|[01])$/ {
 		sub(/^\[ */, ""); sub(/\]/, "", $1)
 		if ($1+0 >= now-120 && $1+0 < now+1 && length($1)<24)
@@ -105,13 +110,14 @@ EOF
 			n++; cmd=$1 ":" $5
 		}
 	} END {print n+0,(repoll=="" ? "-" : repoll),(warn=="" ? "-" : warn),(cmd=="" ? "-" : cmd),
-		     (ser=="" ? "-" : ser),(pre=="" ? "-" : pre),diag}') || return 1
-	read -r mcu repoll warn cmd ser pre diag <<EOF
+		     (ser=="" ? "-" : ser),(pre=="" ? "-" : pre),(dma=="" ? "-" : dma),diag}') || return 1
+	read -r mcu repoll warn cmd ser pre dma diag <<EOF
 $result
 EOF
 	if [ "$warn" != - ] && [ $((taint & 512)) -ne 0 ]; then counters="$counters warn_site=$warn"; fi
 	if [ "$cmd" != - ]; then counters="$counters mcu_last=$cmd"; fi
 	if [ "$mcu" -gt 0 ] && [ -n "$diag" ]; then counters="$counters diag=[$diag"; fi
+	if [ "$dma" != - ]; then counters="$counters dma109=$dma"; fi
 	if [ "$pre" != - ]; then counters="$counters ser_pre=$pre"; fi
 	if [ "$ser" != - ]; then counters="$counters ser=$ser"; fi
 	if [ "$repoll" != - ]; then counters="$counters repoll=$repoll"; fi

@@ -276,3 +276,40 @@ HTTPS was intermittent (8/9 in that check); no separate 2.4 GHz Internet
 test was performed. At 275 s the retained log showed no SER report, MCU
 timeout or kernel warning. This verifies startup, not recovery or stability.
 The next normal boot is expected to use stock; it was not induced.
+
+## 27 December: 108 recurrence and DMA configuration
+
+The trial boot recorded a timeout at 206,917 s followed by a successful
+three-stage handshake. Reception progressed subsequently. At 267,843 s
+RX stopped advancing in the retained samples. Four distinct pre-reset
+samples showed both completion bits clear, and all four reported successful
+handshakes. Neither the RX packet count nor the subsequent timeouts support
+successful recovery. The guard recorded a successful return from reboot at
+268,321 s, not a completed reboot. The owner power-cycled the router; the
+next inspection found stock. Do not treat 108 as a fix.
+
+[109](../patches/experimental/109-mt7663-dma-config.patch) is an offline
+candidate built with 108, not a default. The reference [MT7663 AP driver](https://github.com/MeIsReallyBa/MT7663_LinuxAP_V6.0.1.0)
+was inspected on 27 December 2026. In mt_wifi/include/chip/mt7663_cr.h
+(blob c20a4a38026765525f4b6f06507a1daf16e8be24, lines 19–83) bits 24:22
+are reserved and bit 9 bypasses the firmware TX scheduler. In chips/mt7663.c
+(blob 124097b1a044d1e6ff31b6814e8c7012d2465065, lines 1197–1313) DMA setup
+selects burst size and multi-DMA prefetch. In embedded/hw_ctrl/hw_ctrl.c
+(blob 2beab7da0f3ead89757a460f4e7989980100720d, lines 949–965) RESET_DONE
+leads to HIF initialization. This is comparative evidence, not a hardware
+specification or evidence that any field actually changed in this incident.
+
+Pinned mt76 sets bit 22 at cold start and restarts DMA without checking
+format, burst or prefetch after SER. On E80 MT7663 without PM, 109 skips
+that bit-22 write. Before each start it restores missing bits in 0x10001c30
+only if both engines appear disabled, idle and outside software reset.
+It leaves bit 9 alone. The extra write is skipped on unsafe reads; the
+existing engine start is unchanged. The recorder retains the latest
+`dma109=time:before:after` for 120 s, not a new flash event. Readback is
+not proof of packet delivery. The two changes are tested together, so even
+a long run cannot isolate their individual effects.
+
+Run `uv run --offline --no-project tests/check-dma109.py /absolute/path/to/mt76`.
+The fixture tests the extracted C against simulated registers, not concurrent
+hardware. The 6.18.60 build with 100–103, 108 and 109 changed only mt7615e
+relative to stock. All 101 imports resolved. No hot replacement.

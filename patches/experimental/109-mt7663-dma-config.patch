@@ -1,0 +1,73 @@
+Subject: [EXPERIMENTAL] mt7615: respect MT7663 WPDMA layout on E80
+
+Do not set the generic TX burst extension in the reserved 24:22 range.
+Check the four known host settings before engine start, including after
+SER. Do not force an index reset, change IRQ status or enable firmware
+scheduler bypass. Keep stock engine startup and log a bounded readback.
+Against 0936617d. Hardware hypothesis, not a confirmed cure.
+
+--- a/mt7615/dma.c
++++ b/mt7615/dma.c
+@@ -7,6 +7,8 @@
+  *         Felix Fietkau <nbd@nbd.name>
+  */
+ 
++#include <linux/of.h>
++
+ #include "mt7615.h"
+ #include "../dma.h"
+ #include "mac.h"
+@@ -198,8 +200,40 @@
+ 	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_SCHED_SET1), 0xedcba987);
+ }
+ 
++static bool mt7663_e80_dma(struct mt7615_dev *dev)
++{
++	return is_mt7663(&dev->mt76) && !IS_ENABLED(CONFIG_PM) &&
++	       of_machine_is_compatible("iskratel,innbox-e80");
++}
++
++/* Only restore descriptor format and burst/prefetch settings. In
++ * particular, bit 9 belongs to the firmware download path on MT7663.
++ */
++static void mt7663_e80_dma_config(struct mt7615_dev *dev)
++{
++	const u32 fields = MT_WPDMA_GLO_CFG_FIFO_LITTLE_ENDIAN |
++		MT_WPDMA_GLO_CFG_OMIT_TX_INFO | MT_WPDMA_GLO_CFG_DMA_BURST_SIZE |
++		MT_WPDMA_GLO_CFG_MULTI_DMA_EN;
++	const u32 unsafe = MT_WPDMA_GLO_CFG_TX_DMA_EN | MT_WPDMA_GLO_CFG_RX_DMA_EN |
++		MT_WPDMA_GLO_CFG_TX_DMA_BUSY | MT_WPDMA_GLO_CFG_RX_DMA_BUSY |
++		MT_WPDMA_GLO_CFG_SW_RESET;
++	u32 before, after;
++
++	before = mt76_rr(dev, MT_WPDMA_GLO_CFG);
++	after = before;
++	if (!(before & unsafe) && (before & fields) != fields) {
++		mt76_wr(dev, MT_WPDMA_GLO_CFG, before | fields);
++		after = mt76_rr(dev, MT_WPDMA_GLO_CFG);
++	}
++	dev_info_ratelimited(dev->mt76.dev,
++			     "E80 DMA109 before=%08x after=%08x\n", before, after);
++}
++
+ void mt7615_dma_start(struct mt7615_dev *dev)
+ {
++	if (mt7663_e80_dma(dev))
++		mt7663_e80_dma_config(dev);
++
+ 	/* start dma engine */
+ 	mt76_set(dev, MT_WPDMA_GLO_CFG,
+ 		 MT_WPDMA_GLO_CFG_TX_DMA_EN |
+@@ -233,8 +267,10 @@
+ 	mt76_rmw_field(dev, MT_WPDMA_GLO_CFG,
+ 		       MT_WPDMA_GLO_CFG_TX_BT_SIZE_BIT0, 0x1);
+ 
+-	mt76_rmw_field(dev, MT_WPDMA_GLO_CFG,
+-		       MT_WPDMA_GLO_CFG_TX_BT_SIZE_BIT21, 0x1);
++	/* Bits 23:22 are reserved on MT7663, not TX burst controls. */
++	if (!mt7663_e80_dma(dev))
++		mt76_rmw_field(dev, MT_WPDMA_GLO_CFG,
++			       MT_WPDMA_GLO_CFG_TX_BT_SIZE_BIT21, 0x1);
+ 
+ 	mt76_rmw_field(dev, MT_WPDMA_GLO_CFG,
+ 		       MT_WPDMA_GLO_CFG_DMA_BURST_SIZE, 0x3);
